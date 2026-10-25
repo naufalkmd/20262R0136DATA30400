@@ -32,14 +32,14 @@ STUDENT_ID=<your id> bash run.sh
 
 ## Repository layout
 
-| Path | Contents |
-|---|---|
-| `notebooks/01_*.ipynb`, ... | Pipeline stages, run in order by `run.sh` |
-| `notebooks/9*_*.ipynb` | Analysis of saved runs (e.g. `90_error_analysis.ipynb`) |
-| `src/` | Shared code imported by the notebooks |
-| `run.sh`, `environment.yml` | Reproduction script and conda environment |
-| `experiments/log.md` | One line per run: method, settings, validation and Kaggle Recall@10 |
-| `findings.md` | What worked, what didn't, and why |
-| `docs/` | Research notes |
-| `data/raw/` | Provided dataset (not tracked, read-only) |
-| `outputs/` | Predictions, models and submission files (not tracked, regenerable) |
+| Path                            | Contents                                                            |
+| ------------------------------- | ------------------------------------------------------------------- |
+| `notebooks/01_*.ipynb`, ...   | Pipeline stages, run in order by `run.sh`                         |
+| `notebooks/9*_*.ipynb`        | Analysis of saved runs (e.g. `90_error_analysis.ipynb`)           |
+| `src/`                        | Shared code imported by the notebooks                               |
+| `run.sh`, `environment.yml` | Reproduction script and conda environment                           |
+| `experiments/log.md`          | One line per run: method, settings, validation and Kaggle Recall@10 |
+| `findings.md`                 | What worked, what didn't, and why                                   |
+| `docs/`                       | Research notes                                                      |
+| `data/raw/`                   | Provided dataset (not tracked, read-only)                           |
+| `outputs/`                    | Predictions, models and submission files (not tracked, regenerable) |
