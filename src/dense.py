@@ -3,10 +3,13 @@
 Embeddings are cached under outputs/embeddings/<model>/ so each text is encoded once.
 """
 
+import random
 from pathlib import Path
 
 import torch
+from datasets import Dataset
 from sentence_transformers import SentenceTransformer
+from sentence_transformers.sentence_transformer.evaluation import InformationRetrievalEvaluator
 
 from src.data import product_text, query_text
 
@@ -74,3 +77,37 @@ def dense_search(q_emb: torch.Tensor, d_emb: torch.Tensor, item_ids: list[str], 
         ranked += [[item_ids[j] for j in row] for row in top.indices.cpu().tolist()]
         scores.append(top.values.cpu())
     return (ranked, torch.cat(scores)) if return_scores else ranked
+
+
+def triplet_dataset(queries: list[dict], cands: list[list[str]], doc_text: dict[str, str], neg_range: tuple[int, int],
+                    seed: int) -> Dataset:
+    """(anchor, positive, negative) rows for MultipleNegativesRankingLoss.
+
+    anchor = the five reviews joined, positive = the correct product, negative = one wrong product drawn from the
+    retriever's ranks neg_range[0]..neg_range[1]-1 (a hard negative; never the correct product, since each query
+    has exactly one). Prefixes ("query: " / "passage: ") are added by the trainer's `prompts`, not here.
+    """
+    rng = random.Random(seed)
+    rows = {"anchor": [], "positive": [], "negative": []}
+    for q, c in zip(queries, cands):
+        wrong = [i for i in c[neg_range[0]:neg_range[1]] if i != q["item_id"]]
+        rows["anchor"].append(query_text(q))
+        rows["positive"].append(doc_text[q["item_id"]])
+        rows["negative"].append(doc_text[rng.choice(wrong)])
+    return Dataset.from_dict(rows)
+
+
+def retrieval_evaluator(queries: list[dict], cands: list[list[str]], doc_text: dict[str, str], corpus_size: int,
+                        name: str, query_prefix: str, passage_prefix: str, seed: int) -> InformationRetrievalEvaluator:
+    """Recall/nDCG on held-out queries against a catalog slice: every gold product, the queries' retrieved
+    candidates (the hard part), and random other products up to `corpus_size`. Encoding the full 50,000-product
+    catalog at every evaluation would dominate training time."""
+    keep = {q["item_id"] for q in queries} | {i for c in cands for i in c}
+    rest = sorted(set(doc_text) - keep)
+    keep |= set(random.Random(seed).sample(rest, max(0, min(len(rest), corpus_size - len(keep)))))
+    return InformationRetrievalEvaluator(
+        queries={q["query_id"]: query_text(q) for q in queries},
+        corpus={i: doc_text[i] for i in sorted(keep)},
+        relevant_docs={q["query_id"]: {q["item_id"]} for q in queries},
+        accuracy_at_k=[1, 10], precision_recall_at_k=[10, 100], ndcg_at_k=[10], mrr_at_k=[10], map_at_k=[100],
+        name=name, batch_size=64, write_csv=False, query_prompt=query_prefix, corpus_prompt=passage_prefix)
