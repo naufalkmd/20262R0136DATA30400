@@ -17,6 +17,7 @@ runs/
 
 # Course material (the repository becomes public after the deadline)
 docs/assignment/
+CLAUDE.md
 
 # Python / Jupyter
 __pycache__/
