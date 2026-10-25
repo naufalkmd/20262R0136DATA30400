@@ -5,11 +5,11 @@ Given five reviews of the same product, rank the 10 most likely products from a 
 ## Setup
 
 ```bash
-conda create -n data304 python=3.11 -y
+conda env create -f environment.yml
 conda activate data304
-pip install torch==2.11.0 --index-url https://download.pytorch.org/whl/cu128
-pip install -r requirements.txt
 ```
+
+Or with pip: `pip install torch==2.11.0 --index-url https://download.pytorch.org/whl/cu128` then `pip install -r requirements.txt`.
 
 ## Data
 
@@ -22,14 +22,22 @@ Download the provided dataset and place these files in `data/raw/`:
 
 ## Reproducing the final submission
 
-_To be completed: a single script (`run.sh`) that reproduces the best Kaggle score._
+From the repository root, with the data in `data/raw/`:
+
+```bash
+STUDENT_ID=<your id> bash run.sh
+```
+
+`run.sh` executes the pipeline notebooks in order (`notebooks/01_*.ipynb`, ...) and writes `outputs/<id>_final.csv`. Each notebook can also be run interactively; validation Recall@10 is printed and saved to `outputs/metrics/`.
 
 ## Repository layout
 
 | Path | Contents |
 |---|---|
-| `src/` | Pipeline code (`python -m src.bm25_baseline`, ...) |
-| `notebooks/` | Analysis of saved runs (`01_error_analysis.ipynb`) |
+| `notebooks/01_*.ipynb`, ... | Pipeline stages, run in order by `run.sh` |
+| `notebooks/9*_*.ipynb` | Analysis of saved runs (e.g. `90_error_analysis.ipynb`) |
+| `src/` | Shared code imported by the notebooks |
+| `run.sh`, `environment.yml` | Reproduction script and conda environment |
 | `experiments/log.md` | One line per run: method, settings, validation and Kaggle Recall@10 |
 | `findings.md` | What worked, what didn't, and why |
 | `docs/` | Research notes |
