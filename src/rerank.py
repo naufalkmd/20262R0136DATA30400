@@ -8,10 +8,13 @@ negatives are never false negatives.
 import random
 from contextlib import nullcontext
 
+import numpy as np
 import torch
 from datasets import Dataset
 from sentence_transformers import CrossEncoder
 from sentence_transformers.cross_encoder.evaluation import CrossEncoderRerankingEvaluator
+from sentence_transformers.util import batch_to_device
+from tqdm.auto import tqdm
 
 from src.data import query_text
 
@@ -67,19 +70,88 @@ def reranking_evaluator(queries: list[dict], cands: list[list[str]], doc_text: d
                                           always_rerank_positives=False, show_progress_bar=False, write_csv=False)
 
 
+def ce_scores(model: CrossEncoder, queries: list[dict], cands: list[list[str]], doc_text: dict[str, str], k: int,
+              batch_size: int) -> torch.Tensor:
+    """Cross-encoder score for each query's first k candidates: a (num_queries, k) float tensor.
+
+    Same inputs and scores as `model.predict`, much faster: `predict` tokenises every (query, product) pair, so
+    each query's text is tokenised k times, and the tokenizer's pair truncation is very slow on long texts.
+    Here each query and each product is tokenised once, and pairs are assembled with the same truncation rule
+    (`pair_lengths`; checked token-for-token against the tokenizer). Pairs are scored sorted by length so each
+    batch needs little padding (bf16 autocast, as in training).
+    """
+    tok, max_len = model.tokenizer, model.max_length
+    budget = max_len - tok.num_special_tokens_to_add(pair=True)
+    # full token lists: the truncation rule depends on each side's true length, not a pre-cut one
+    q_ids = tok([query_text(q) for q in queries], add_special_tokens=False, verbose=False)["input_ids"]
+    item_list = sorted({i for c in cands for i in c[:k]})
+    item_pos = {i: n for n, i in enumerate(item_list)}
+    p_ids = tok([doc_text[i] for i in item_list], add_special_tokens=False, verbose=False)["input_ids"]
+
+    pairs = []  # (query index, product index, kept query tokens, kept product tokens)
+    for qi, c in enumerate(cands):
+        assert len(c) >= k, "every query needs at least k candidates"
+        for i in c[:k]:
+            pi = item_pos[i]
+            pairs.append((qi, pi) + pair_lengths(len(q_ids[qi]), len(p_ids[pi]), budget))
+    order = np.argsort([-(a + b) for _, _, a, b in pairs], kind="stable")
+    cls, sep, pad = tok.cls_token_id, tok.sep_token_id, tok.pad_token_id
+    scores = torch.empty(len(pairs))
+    model.eval()
+    with autocast_ctx(), torch.inference_mode():
+        for s in tqdm(range(0, len(order), batch_size), desc="Scoring", unit="batch"):
+            idx = order[s:s + batch_size]
+            width = max(pairs[j][2] + pairs[j][3] for j in idx) + 3
+            ids = torch.full((len(idx), width), pad, dtype=torch.long)
+            types = torch.zeros((len(idx), width), dtype=torch.long)
+            mask = torch.zeros((len(idx), width), dtype=torch.long)
+            for row, j in enumerate(idx):
+                qi, pi, a, b = pairs[j]
+                seq = [cls] + q_ids[qi][:a] + [sep] + p_ids[pi][:b] + [sep]
+                ids[row, :len(seq)] = torch.tensor(seq)
+                types[row, a + 2:len(seq)] = 1
+                mask[row, :len(seq)] = 1
+            batch = {"input_ids": ids, "token_type_ids": types, "attention_mask": mask, "modality": "text"}
+            out = model(batch_to_device(batch, model.device))["scores"].float()
+            if model.activation_fn is not None:
+                out = model.activation_fn(out)
+            scores[torch.from_numpy(idx)] = out.view(-1).cpu()
+    return scores.view(len(queries), k)
+
+
+def pair_lengths(n1: int, n2: int, budget: int) -> tuple[int, int]:
+    """Tokens kept from each side of a pair: the Hugging Face fast tokenizer's `longest_first` rule.
+
+    If both fit, both are kept. Otherwise the shorter side is kept whole and the longer side fills the rest,
+    unless the shorter side is itself over half the budget: then each side gets half.
+    """
+    if n1 + n2 <= budget:
+        return n1, n2
+    short, long_, swap = (n2, n1, True) if n1 > n2 else (n1, n2, False)
+    long_ = short if short > budget else max(short, budget - short)
+    if short + long_ > budget:
+        short, long_ = budget // 2, budget // 2 + budget % 2
+    a, b = (long_, short) if swap else (short, long_)
+    return min(a, n1), min(b, n2)
+
+
+def _zscore(x: torch.Tensor) -> torch.Tensor:
+    """Standardise each row (one query's candidates) so scores from different models are comparable."""
+    return (x - x.mean(dim=1, keepdim=True)) / (x.std(dim=1, keepdim=True) + 1e-6)
+
+
+def fuse_rank(cands: list[list[str]], ce: torch.Tensor, dense: torch.Tensor, k: int, w_dense: float) -> list[list[str]]:
+    """Re-rank each query's first k candidates by (1 - w) * z(cross-encoder) + w * z(retriever score).
+
+    w_dense = 0 is the cross-encoder alone; w_dense = 1 keeps the retriever's order.
+    """
+    fused = (1 - w_dense) * _zscore(ce[:, :k]) + w_dense * _zscore(dense[:, :k])
+    order = fused.argsort(dim=1, descending=True).tolist()
+    return [[c[j] for j in row] for c, row in zip(cands, order)]
+
+
 def rerank(model: CrossEncoder, queries: list[dict], cands: list[list[str]], doc_text: dict[str, str], k: int,
            batch_size: int) -> list[list[str]]:
-    """Re-order each query's top-k candidates by cross-encoder score; returns the k item_ids per query, best first."""
-    pairs, spans = [], []
-    for q, c in zip(queries, cands):
-        qt = query_text(q)
-        spans.append(len(c[:k]))
-        pairs += [(qt, doc_text[i]) for i in c[:k]]
-    with autocast_ctx(), torch.inference_mode():
-        scores = model.predict(pairs, batch_size=batch_size, show_progress_bar=True, convert_to_tensor=True).float().cpu()
-    ranked, start = [], 0
-    for c, n in zip(cands, spans):
-        order = scores[start:start + n].argsort(descending=True).tolist()
-        ranked.append([c[j] for j in order])
-        start += n
-    return ranked
+    """Re-order each query's top-k candidates by cross-encoder score alone; returns k item_ids per query."""
+    scores = ce_scores(model, queries, cands, doc_text, k, batch_size)
+    return [[c[j] for j in row] for c, row in zip(cands, scores.argsort(dim=1, descending=True).tolist())]

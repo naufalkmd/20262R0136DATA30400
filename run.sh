@@ -17,7 +17,7 @@ fi
 echo "python: $("$PYTHON" -c 'import sys; print(sys.executable)')"
 
 cd notebooks
-for nb in 01_bm25.ipynb 02_dense.ipynb; do   # pipeline notebooks, in order (90_* analysis notebooks are not part of the run)
+for nb in 01_bm25.ipynb 02_dense.ipynb 03_rerank.ipynb; do   # pipeline notebooks, in order (90_* analysis notebooks are not part of the run)
     echo "== running $nb"
     "$PYTHON" -m jupyter nbconvert --to notebook --execute --inplace --ExecutePreprocessor.timeout=3600 "$nb"
 done

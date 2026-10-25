@@ -6,6 +6,7 @@ Nothing in this module prints dataset content; callers report aggregates only.
 import csv
 import json
 import random
+from datetime import datetime
 from pathlib import Path
 
 DATA_DIR = Path(__file__).resolve().parent.parent / "data" / "raw"
@@ -61,12 +62,25 @@ def load_predictions(path: Path) -> dict:
         return json.load(f)
 
 
-def write_submission(path: Path, query_ids: list[str], ranked_item_ids: list[list[str]], k: int = 10) -> None:
-    """CSV in the Kaggle format: query_id,item_id_1,...,item_id_10, in the original query order."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w", newline="", encoding="utf-8") as f:
-        writer = csv.writer(f)
-        writer.writerow(["query_id"] + [f"item_id_{r}" for r in range(1, k + 1)])
-        for qid, items in zip(query_ids, ranked_item_ids):
-            assert len(items) == k and len(set(items)) == k, "each row needs k distinct item_ids"
-            writer.writerow([qid] + list(items))
+def write_submission(path: Path, query_ids: list[str], ranked_item_ids: list[list[str]], k: int = 10,
+                     config: dict | None = None) -> Path:
+    """CSV in the Kaggle format: query_id,item_id_1,...,item_id_10, in the original query order.
+
+    `path` is the file to upload (overwritten on each run). A dated copy, plus the run's settings when given,
+    is also kept in `<path's folder>/history/` so every version can be matched to its Kaggle score later.
+    Returns the history copy's path.
+    """
+    for qid, items in zip(query_ids, ranked_item_ids):
+        assert len(items) == k and len(set(items)) == k, f"{qid}: each row needs {k} distinct item_ids"
+    stamp = datetime.now().strftime("%Y-%m-%d_%H%M%S")
+    history = path.parent / "history" / f"{stamp}.csv"
+    for out in (path, history):
+        out.parent.mkdir(parents=True, exist_ok=True)
+        with out.open("w", newline="", encoding="utf-8") as f:
+            writer = csv.writer(f)
+            writer.writerow(["query_id"] + [f"item_id_{r}" for r in range(1, k + 1)])
+            writer.writerows([qid] + list(items) for qid, items in zip(query_ids, ranked_item_ids))
+    if config is not None:
+        with history.with_suffix(".json").open("w", encoding="utf-8") as f:
+            json.dump(config, f, indent=2)
+    return history

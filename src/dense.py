@@ -60,13 +60,17 @@ def query_embeddings(model, queries: list[dict], mode: str, cache_path: Path, pr
 
 
 def dense_search(q_emb: torch.Tensor, d_emb: torch.Tensor, item_ids: list[str], k: int, device: str,
-                 batch_size: int = 2048) -> list[list[str]]:
-    """Top-k item_ids per query by cosine similarity (embeddings are already normalised)."""
+                 batch_size: int = 2048, return_scores: bool = False):
+    """Top-k item_ids per query by cosine similarity (embeddings are already normalised).
+
+    With `return_scores`, also returns a (num_queries, k) float tensor of the matching cosine similarities.
+    """
     dtype = torch.float16 if device == "cuda" else torch.float32
     docs = d_emb.to(device, dtype)
-    ranked = []
+    ranked, scores = [], []
     for start in range(0, len(q_emb), batch_size):
         q = q_emb[start:start + batch_size].to(device, dtype)
-        top = (q @ docs.T).float().topk(k, dim=1).indices.cpu().tolist()
-        ranked += [[item_ids[j] for j in row] for row in top]
-    return ranked
+        top = (q @ docs.T).float().topk(k, dim=1)
+        ranked += [[item_ids[j] for j in row] for row in top.indices.cpu().tolist()]
+        scores.append(top.values.cpu())
+    return (ranked, torch.cat(scores)) if return_scores else ranked
