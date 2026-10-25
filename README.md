@@ -28,7 +28,7 @@ From the repository root, with the data in `data/raw/`:
 STUDENT_ID=<your id> bash run.sh
 ```
 
-`run.sh` executes the pipeline notebooks in order (`notebooks/01_*.ipynb`, ...) and writes `outputs/<id>_final.csv`. Each notebook can also be run interactively; validation Recall@10 is printed and saved to `outputs/metrics/`.
+`run.sh` executes the pipeline notebooks in order (`notebooks/01_*.ipynb`, ...) and writes one submission per method to `outputs/submissions/<run>/<id>_final.csv`. Each notebook can also be run interactively; validation Recall@10 is printed and saved to `outputs/metrics/`.
 
 ## Repository layout
 
@@ -39,7 +39,6 @@ STUDENT_ID=<your id> bash run.sh
 | `src/`                        | Shared code imported by the notebooks                               |
 | `run.sh`, `environment.yml` | Reproduction script and conda environment                           |
 | `experiments/log.md`          | One line per run: method, settings, validation and Kaggle Recall@10 |
-| `findings.md`                 | What worked, what didn't, and why                                   |
-| `docs/`                       | Research notes                                                      |
+| `docs/`                       | Local research notes and course material (not tracked)              |
 | `data/raw/`                   | Provided dataset (not tracked, read-only)                           |
 | `outputs/`                    | Predictions, models and submission files (not tracked, regenerable) |
