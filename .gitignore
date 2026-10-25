@@ -1,8 +1,6 @@
-# Provided dataset and derived files: too large for GitHub, download link goes in README
+# Provided dataset: too large for GitHub, download link goes in README
 data/raw/*
 !data/raw/.gitkeep
-data/processed/*
-!data/processed/.gitkeep
 
 # Generated outputs: models, indexes, embeddings, logs, submissions
 outputs/*

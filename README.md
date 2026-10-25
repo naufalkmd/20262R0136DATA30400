@@ -28,12 +28,10 @@ _To be completed: a single script (`run.sh`) that reproduces the best Kaggle sco
 
 | Path | Contents |
 |---|---|
-| `src/` | Pipeline code |
-| `notebooks/` | Exploration |
+| `src/` | Pipeline code (`python -m src.bm25_baseline`, ...) |
+| `notebooks/` | Analysis of saved runs (`01_error_analysis.ipynb`) |
 | `experiments/log.md` | One line per run: method, settings, validation and Kaggle Recall@10 |
 | `findings.md` | What worked, what didn't, and why |
-| `reports/figures/` | Figures for the report |
 | `docs/` | Research notes |
 | `data/raw/` | Provided dataset (not tracked, read-only) |
-| `data/processed/` | Cached indexes and embeddings (not tracked, regenerable) |
-| `outputs/` | Models and submission files (not tracked) |
+| `outputs/` | Predictions, models and submission files (not tracked, regenerable) |
