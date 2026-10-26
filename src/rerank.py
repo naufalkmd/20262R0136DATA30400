@@ -140,14 +140,33 @@ def _zscore(x: torch.Tensor) -> torch.Tensor:
     return (x - x.mean(dim=1, keepdim=True)) / (x.std(dim=1, keepdim=True) + 1e-6)
 
 
+def fuse_multi(cands: list[list[str]], scores: list[torch.Tensor], weights: list[float], k: int) -> list[list[str]]:
+    """Re-rank each query's first k candidates by sum_i weights[i] * z(scores[i]) (z: standardised per query)."""
+    fused = sum(w * _zscore(s[:, :k]) for s, w in zip(scores, weights) if w)
+    order = fused.argsort(dim=1, descending=True).tolist()
+    return [[c[j] for j in row] for c, row in zip(cands, order)]
+
+
+def weight_grid(n: int, step: float = 0.1) -> list[tuple[float, ...]]:
+    """All n-tuples of non-negative weights in multiples of `step` that sum to 1."""
+    units = round(1 / step)
+
+    def parts(left, slots):
+        if slots == 1:
+            yield (left,)
+            return
+        for i in range(left + 1):
+            for rest in parts(left - i, slots - 1):
+                yield (i,) + rest
+    return [tuple(round(u * step, 2) for u in p) for p in parts(units, n)]
+
+
 def fuse_rank(cands: list[list[str]], ce: torch.Tensor, dense: torch.Tensor, k: int, w_dense: float) -> list[list[str]]:
     """Re-rank each query's first k candidates by (1 - w) * z(cross-encoder) + w * z(retriever score).
 
     w_dense = 0 is the cross-encoder alone; w_dense = 1 keeps the retriever's order.
     """
-    fused = (1 - w_dense) * _zscore(ce[:, :k]) + w_dense * _zscore(dense[:, :k])
-    order = fused.argsort(dim=1, descending=True).tolist()
-    return [[c[j] for j in row] for c, row in zip(cands, order)]
+    return fuse_multi(cands, [ce, dense], [1 - w_dense, w_dense], k)
 
 
 def rerank(model: CrossEncoder, queries: list[dict], cands: list[list[str]], doc_text: dict[str, str], k: int,

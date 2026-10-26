@@ -36,9 +36,9 @@ def search(retriever: bm25s.BM25, item_ids: list[str], queries: list[dict], k: i
     return [[item_ids[j] for j in row] for row in doc_idx]
 
 
-def search_cuda(retriever: bm25s.BM25, item_ids: list[str], queries: list[dict], k: int,
-                batch_size: int = 1024) -> list[list[str]]:
-    """Same scores as `search`, computed on the GPU: (docs x vocab) BM25 matrix times query term counts."""
+def _cuda_batches(retriever: bm25s.BM25, queries: list[dict], batch_size: int, device: str = "cuda"):
+    """Yield (start, docs x batch BM25 score matrix) on the GPU: the (docs x vocab) BM25 matrix times query term
+    counts. Same scores as bm25s's own retrieval."""
     import numpy as np
     import scipy.sparse as sp
     import torch
@@ -49,21 +49,43 @@ def search_cuda(retriever: bm25s.BM25, item_ids: list[str], queries: list[dict],
     doc_term = sp.csc_matrix((s["data"], s["indices"], s["indptr"]), shape=(n_docs, n_vocab)).tocsr()
     doc_term = torch.sparse_csr_tensor(
         torch.from_numpy(doc_term.indptr.astype(np.int64)), torch.from_numpy(doc_term.indices.astype(np.int64)),
-        torch.from_numpy(doc_term.data.astype(np.float32)), size=(n_docs, n_vocab), device="cuda")
+        torch.from_numpy(doc_term.data.astype(np.float32)), size=(n_docs, n_vocab), device=device)
 
     tokens = bm25s.tokenize([query_text(q) for q in queries], stopwords="en", show_progress=False, return_ids=False)
-    ranked = []
     for start in range(0, len(tokens), batch_size):
         batch = tokens[start:start + batch_size]
-        qt = torch.zeros(n_vocab, len(batch), device="cuda")  # vocab x batch query term counts
+        qt = torch.zeros(n_vocab, len(batch), device=device)  # vocab x batch query term counts
         for col, toks in enumerate(batch):
             ids = [vocab[t] for t in toks if vocab.get(t, n_vocab) < n_vocab]
             if ids:
-                qt[:, col].index_add_(0, torch.tensor(ids, device="cuda"), torch.ones(len(ids), device="cuda"))
-        scores = torch.sparse.mm(doc_term, qt)  # docs x batch
+                qt[:, col].index_add_(0, torch.tensor(ids, device=device), torch.ones(len(ids), device=device))
+        yield start, torch.sparse.mm(doc_term, qt)
+
+
+def search_cuda(retriever: bm25s.BM25, item_ids: list[str], queries: list[dict], k: int,
+                batch_size: int = 1024) -> list[list[str]]:
+    """Same ranking as `search`, computed on the GPU."""
+    ranked = []
+    for _, scores in _cuda_batches(retriever, queries, batch_size):
         top = scores.topk(k, dim=0).indices.T.cpu().numpy()
         ranked += [[item_ids[j] for j in row] for row in top]
     return ranked
+
+
+def candidate_scores(retriever: bm25s.BM25, item_ids: list[str], queries: list[dict], cands: list[list[str]],
+                     k: int, batch_size: int = 1024):
+    """BM25 score of each query's first k candidates (from any retriever): a (num_queries, k) float tensor.
+    GPU if available, else CPU (same scores)."""
+    import torch
+
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    pos = {iid: n for n, iid in enumerate(item_ids)}
+    idx = torch.tensor([[pos[i] for i in c[:k]] for c in cands], device=device)
+    out = []
+    for start, scores in _cuda_batches(retriever, queries, batch_size, device):
+        rows = idx[start:start + scores.shape[1]]                     # batch x k doc indices
+        out.append(scores.T.gather(1, rows).cpu())                    # batch x k scores
+    return torch.cat(out)
 
 
 def main() -> None:
