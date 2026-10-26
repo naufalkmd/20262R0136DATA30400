@@ -1,0 +1,110 @@
+"""Learned combination of ranking signals (learning to rank with LightGBM's LambdaRank).
+
+One row per (query, candidate). Features are the stage scores (cross-encoder, e5, BM25) in several forms plus a
+few cheap text features; the label is 1 for the correct product. Trained on held-out dev queries only: the
+cross-encoder and e5 were fine-tuned on the training queries, so their scores there are over-confident.
+"""
+
+import math
+import re
+
+import lightgbm as lgb
+import numpy as np
+import torch
+
+_WORD = re.compile(r"[a-z0-9]+")
+
+
+def _words(text: str) -> set[str]:
+    return set(_WORD.findall(text.lower()))
+
+
+def _ranks(x: torch.Tensor) -> torch.Tensor:
+    """Rank of each candidate within its query (0 = highest score)."""
+    return x.argsort(dim=1, descending=True).argsort(dim=1).float()
+
+
+def _z(x: torch.Tensor) -> torch.Tensor:
+    return (x - x.mean(dim=1, keepdim=True)) / (x.std(dim=1, keepdim=True) + 1e-6)
+
+
+FEATURES = ["ce", "e5", "bm25", "ce_z", "e5_z", "bm25_z", "ce_rank", "e5_rank", "bm25_rank",
+            "ce_gap", "e5_gap", "title_overlap", "store_in_reviews", "title_len", "desc_len", "feat_len",
+            "has_desc", "has_feat", "review_len", "mean_rating"]
+
+
+def features(queries: list[dict], cands: list[list[str]], catalog: dict[str, dict], ce: torch.Tensor,
+             e5: torch.Tensor, bm25: torch.Tensor) -> np.ndarray:
+    """(num_queries * k, len(FEATURES)) float32 matrix, queries in order, candidates in retriever order."""
+    n, k = ce.shape
+    blocks = []
+    for s in (ce, e5, bm25):
+        blocks.append(s)
+    for s in (ce, e5, bm25):
+        blocks.append(_z(s))
+    for s in (ce, e5, bm25):
+        blocks.append(_ranks(s))
+    blocks.append(ce.max(dim=1, keepdim=True).values - ce)   # distance to the query's best cross-encoder score
+    blocks.append(e5.max(dim=1, keepdim=True).values - e5)
+    score_feats = torch.stack(blocks, dim=2).reshape(n * k, -1).numpy()
+
+    text_feats = np.zeros((n * k, 9), dtype=np.float32)
+    row = 0
+    for q, c in zip(queries, cands):
+        reviews = " ".join(r.get("text") or "" for r in q["reviews"])
+        review_words = _words(reviews)
+        ratings = [r["rating"] for r in q["reviews"] if r.get("rating") is not None]
+        review_len = math.log1p(len(reviews))
+        mean_rating = float(np.mean(ratings)) if ratings else 0.0
+        low = reviews.lower()
+        for iid in c[:k]:
+            it = catalog[iid]
+            title = it.get("title") or ""
+            tw = _words(title)
+            store = (it.get("store") or "").strip().lower()
+            text_feats[row] = [
+                len(tw & review_words) / max(len(tw), 1),
+                float(bool(store) and store in low),
+                math.log1p(len(title)), math.log1p(len(it.get("description") or "")),
+                math.log1p(len(it.get("features") or "")),
+                float(bool(it.get("description"))), float(bool(it.get("features"))),
+                review_len, mean_rating]
+            row += 1
+    return np.hstack([score_feats, text_feats]).astype(np.float32)
+
+
+def labels(queries: list[dict], cands: list[list[str]], k: int) -> np.ndarray:
+    return np.array([float(i == q["item_id"]) for q, c in zip(queries, cands) for i in c[:k]], dtype=np.float32)
+
+
+def rank_with(model: lgb.Booster, X: np.ndarray, cands: list[list[str]], k: int) -> list[list[str]]:
+    """Order each query's k candidates by the model's score."""
+    scores = model.predict(X).reshape(len(cands), k)
+    order = np.argsort(-scores, axis=1, kind="stable")
+    return [[c[j] for j in row] for c, row in zip(cands, order)]
+
+
+def train(X: np.ndarray, y: np.ndarray, k: int, params: dict, rounds: int) -> lgb.Booster:
+    n = len(y) // k
+    data = lgb.Dataset(X, y, group=[k] * n, feature_name=FEATURES)
+    return lgb.train(params, data, num_boost_round=rounds)
+
+
+def cv_rounds(X: np.ndarray, y: np.ndarray, k: int, params: dict, folds: int, max_rounds: int,
+              seed: int) -> tuple[int, float]:
+    """Pick the number of boosting rounds by query-grouped k-fold CV on Recall@10; returns (rounds, cv recall)."""
+    n = len(y) // k
+    perm = np.random.RandomState(seed).permutation(n)
+    hits = np.zeros(max_rounds)
+    for f in range(folds):
+        test_q = np.sort(perm[f::folds])
+        train_q = np.setdiff1d(np.arange(n), test_q)
+        rows = lambda qs: (qs[:, None] * k + np.arange(k)).ravel()
+        model = train(X[rows(train_q)], y[rows(train_q)], k, params, max_rounds)
+        Xt, yt = X[rows(test_q)], y[rows(test_q)].reshape(len(test_q), k)
+        for r in range(1, max_rounds + 1):
+            s = model.predict(Xt, num_iteration=r).reshape(len(test_q), k)
+            top10 = np.argsort(-s, axis=1)[:, :10]
+            hits[r - 1] += np.take_along_axis(yt, top10, axis=1).sum()
+    best = int(hits.argmax()) + 1
+    return best, hits[best - 1] / n

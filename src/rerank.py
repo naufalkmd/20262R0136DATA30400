@@ -135,6 +135,22 @@ def pair_lengths(n1: int, n2: int, budget: int) -> tuple[int, int]:
     return min(a, n1), min(b, n2)
 
 
+def cached_ce_scores(path, load_model, stamp: str, queries: list[dict], cands: list[list[str]],
+                     doc_text: dict[str, str], k: int, batch_size: int = 128) -> torch.Tensor:
+    """Cross-encoder scores from `path` if they were made by the model `stamp` for exactly these candidates;
+    otherwise computed with `load_model()` (called only when needed) and saved."""
+    items = [c[:k] for c in cands]
+    if path.exists():
+        cache = torch.load(path)
+        if cache["items"] == items and cache.get("ce") == stamp:
+            return cache["scores"]
+        print(f"{path.name}: candidates or cross-encoder changed, re-scoring")
+    s = ce_scores(load_model(), queries, cands, doc_text, k, batch_size)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    torch.save({"items": items, "scores": s, "ce": stamp}, path)
+    return s
+
+
 def _zscore(x: torch.Tensor) -> torch.Tensor:
     """Standardise each row (one query's candidates) so scores from different models are comparable."""
     return (x - x.mean(dim=1, keepdim=True)) / (x.std(dim=1, keepdim=True) + 1e-6)
