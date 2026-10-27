@@ -73,19 +73,29 @@ def search_cuda(retriever: bm25s.BM25, item_ids: list[str], queries: list[dict],
 
 
 def candidate_scores(retriever: bm25s.BM25, item_ids: list[str], queries: list[dict], cands: list[list[str]],
-                     k: int, batch_size: int = 1024):
+                     k: int):
     """BM25 score of each query's first k candidates (from any retriever): a (num_queries, k) float tensor.
-    GPU if available, else CPU (same scores)."""
+
+    Computed on the CPU over the candidates only, so results are identical run to run (a sparse matrix product on
+    the GPU sums in a varying order, changing scores by ~1e-4, enough to change LightGBM's splits downstream)."""
+    import numpy as np
+    import scipy.sparse as sp
     import torch
 
-    device = "cuda" if torch.cuda.is_available() else "cpu"
+    s = retriever.scores
+    vocab = retriever.vocab_dict
+    n_docs, n_vocab = s["num_docs"], len(s["indptr"]) - 1
+    doc_term = sp.csc_matrix((s["data"], s["indices"], s["indptr"]), shape=(n_docs, n_vocab)).tocsr()
     pos = {iid: n for n, iid in enumerate(item_ids)}
-    idx = torch.tensor([[pos[i] for i in c[:k]] for c in cands], device=device)
-    out = []
-    for start, scores in _cuda_batches(retriever, queries, batch_size, device):
-        rows = idx[start:start + scores.shape[1]]                     # batch x k doc indices
-        out.append(scores.T.gather(1, rows).cpu())                    # batch x k scores
-    return torch.cat(out)
+    tokens = bm25s.tokenize([query_text(q) for q in queries], stopwords="en", show_progress=False, return_ids=False)
+    out = np.zeros((len(queries), k), dtype=np.float32)
+    for row, (toks, c) in enumerate(zip(tokens, cands)):
+        ids = [vocab[t] for t in toks if vocab.get(t, n_vocab) < n_vocab]
+        if not ids:
+            continue
+        counts = np.bincount(ids, minlength=n_vocab).astype(np.float64)   # query term counts
+        out[row] = doc_term[[pos[i] for i in c[:k]]] @ counts               # k candidate scores
+    return torch.from_numpy(out)
 
 
 def main() -> None:

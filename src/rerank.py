@@ -19,6 +19,13 @@ from tqdm.auto import tqdm
 from src.data import query_text
 
 
+def ce_query_text(q: dict, max_words: int | None = None) -> str:
+    """The joined reviews as the cross-encoder sees them, optionally cut to the first `max_words` words so long
+    reviews leave room for the product text inside the 512-token limit (same cut in training and inference)."""
+    text = query_text(q)
+    return text if max_words is None else " ".join(text.split()[:max_words])
+
+
 def autocast_ctx():
     """bf16/fp16 autocast for model calls outside the trainer (which has its own autocast)."""
     if not torch.cuda.is_available():
@@ -34,12 +41,12 @@ def hard_negatives(candidates: list[str], gold: str, pool: int, num_neg: int, rn
 
 
 def pointwise_dataset(queries: list[dict], cands: list[list[str]], doc_text: dict[str, str], pool: int,
-                      num_neg: int, seed: int) -> Dataset:
+                      num_neg: int, seed: int, max_words: int | None = None) -> Dataset:
     """(query, product, label) rows for BinaryCrossEntropyLoss: one positive and `num_neg` negatives per query."""
     rng = random.Random(seed)
     rows = {"query": [], "text": [], "label": []}
     for q, c in zip(queries, cands):
-        qt = query_text(q)
+        qt = ce_query_text(q, max_words)
         for iid, label in [(q["item_id"], 1.0)] + [(n, 0.0) for n in hard_negatives(c, q["item_id"], pool, num_neg, rng)]:
             rows["query"].append(qt)
             rows["text"].append(doc_text[iid])
@@ -48,30 +55,30 @@ def pointwise_dataset(queries: list[dict], cands: list[list[str]], doc_text: dic
 
 
 def listwise_dataset(queries: list[dict], cands: list[list[str]], doc_text: dict[str, str], pool: int,
-                     num_neg: int, seed: int) -> Dataset:
+                     num_neg: int, seed: int, max_words: int | None = None) -> Dataset:
     """(query, [products], [labels]) rows for listwise losses such as LambdaLoss; the positive's slot is shuffled."""
     rng = random.Random(seed)
     rows = {"query": [], "docs": [], "labels": []}
     for q, c in zip(queries, cands):
         items = [(q["item_id"], 1.0)] + [(n, 0.0) for n in hard_negatives(c, q["item_id"], pool, num_neg, rng)]
         rng.shuffle(items)
-        rows["query"].append(query_text(q))
+        rows["query"].append(ce_query_text(q, max_words))
         rows["docs"].append([doc_text[i] for i, _ in items])
         rows["labels"].append([lab for _, lab in items])
     return Dataset.from_dict(rows)
 
 
 def reranking_evaluator(queries: list[dict], cands: list[list[str]], doc_text: dict[str, str], k: int,
-                        name: str, batch_size: int) -> CrossEncoderRerankingEvaluator:
+                        name: str, batch_size: int, max_words: int | None = None) -> CrossEncoderRerankingEvaluator:
     """Re-rank each query's retrieved top-k; a positive the retriever missed counts as not found."""
-    samples = [{"query": query_text(q), "positive": [doc_text[q["item_id"]]], "documents": [doc_text[i] for i in c[:k]]}
+    samples = [{"query": ce_query_text(q, max_words), "positive": [doc_text[q["item_id"]]], "documents": [doc_text[i] for i in c[:k]]}
                for q, c in zip(queries, cands)]
     return CrossEncoderRerankingEvaluator(samples=samples, batch_size=batch_size, name=name,
                                           always_rerank_positives=False, show_progress_bar=False, write_csv=False)
 
 
 def ce_scores(model: CrossEncoder, queries: list[dict], cands: list[list[str]], doc_text: dict[str, str], k: int,
-              batch_size: int) -> torch.Tensor:
+              batch_size: int, max_words: int | None = None) -> torch.Tensor:
     """Cross-encoder score for each query's first k candidates: a (num_queries, k) float tensor.
 
     Same inputs and scores as `model.predict`, much faster: `predict` tokenises every (query, product) pair, so
@@ -83,7 +90,7 @@ def ce_scores(model: CrossEncoder, queries: list[dict], cands: list[list[str]], 
     tok, max_len = model.tokenizer, model.max_length
     budget = max_len - tok.num_special_tokens_to_add(pair=True)
     # full token lists: the truncation rule depends on each side's true length, not a pre-cut one
-    q_ids = tok([query_text(q) for q in queries], add_special_tokens=False, verbose=False)["input_ids"]
+    q_ids = tok([ce_query_text(q, max_words) for q in queries], add_special_tokens=False, verbose=False)["input_ids"]
     item_list = sorted({i for c in cands for i in c[:k]})
     item_pos = {i: n for n, i in enumerate(item_list)}
     p_ids = tok([doc_text[i] for i in item_list], add_special_tokens=False, verbose=False)["input_ids"]
@@ -136,7 +143,8 @@ def pair_lengths(n1: int, n2: int, budget: int) -> tuple[int, int]:
 
 
 def cached_ce_scores(path, load_model, stamp: str, queries: list[dict], cands: list[list[str]],
-                     doc_text: dict[str, str], k: int, batch_size: int = 128) -> torch.Tensor:
+                     doc_text: dict[str, str], k: int, batch_size: int = 128,
+                     max_words: int | None = None) -> torch.Tensor:
     """Cross-encoder scores from `path` if they were made by the model `stamp` for exactly these candidates;
     otherwise computed with `load_model()` (called only when needed) and saved."""
     items = [c[:k] for c in cands]
@@ -145,7 +153,7 @@ def cached_ce_scores(path, load_model, stamp: str, queries: list[dict], cands: l
         if cache["items"] == items and cache.get("ce") == stamp:
             return cache["scores"]
         print(f"{path.name}: candidates or cross-encoder changed, re-scoring")
-    s = ce_scores(load_model(), queries, cands, doc_text, k, batch_size)
+    s = ce_scores(load_model(), queries, cands, doc_text, k, batch_size, max_words)
     path.parent.mkdir(parents=True, exist_ok=True)
     torch.save({"items": items, "scores": s, "ce": stamp}, path)
     return s
