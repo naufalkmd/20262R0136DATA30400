@@ -77,6 +77,56 @@ def reranking_evaluator(queries: list[dict], cands: list[list[str]], doc_text: d
                                           always_rerank_positives=False, show_progress_bar=False, write_csv=False)
 
 
+def train_cross_encoder(base: str, train: list[dict], dev: list[dict], train_cands: list[list[str]],
+                        dev_cands: list[list[str]], doc_text: dict[str, str], out_dir, run_name: str, *,
+                        loss: str = "pointwise", max_len: int = 512, neg_pool: int = 30, num_neg: int = 7,
+                        dev_docs: int = 50, epochs: int = 1, lr: float = 2e-5, batch: int = 32,
+                        max_words: int | None = None, smoke: bool = False) -> tuple[CrossEncoder, dict]:
+    """Fine-tune a cross-encoder on hard negatives from the retriever's candidates (`loss` 'pointwise': binary
+    cross-entropy with pos_weight num_neg; 'listwise': LambdaLoss), with early stopping on re-ranking the dev
+    queries' top-`dev_docs`. Saves the best model to out_dir/final (not in a smoke run: one step, nothing saved).
+    Returns the trained model and its dev nDCG@10 before and after, and the minutes."""
+    import time
+    from transformers import EarlyStoppingCallback
+    from sentence_transformers import CrossEncoderTrainer, CrossEncoderTrainingArguments
+    from sentence_transformers.cross_encoder.losses import BinaryCrossEntropyLoss, LambdaLoss
+
+    build = pointwise_dataset if loss == "pointwise" else listwise_dataset
+    train_ds = build(train, train_cands, doc_text, neg_pool, num_neg, seed=42, max_words=max_words)
+    dev_ds = build(dev, dev_cands, doc_text, neg_pool, num_neg, seed=43, max_words=max_words)
+    if loss == "pointwise":
+        model = CrossEncoder(base, num_labels=1, max_length=max_len)
+        loss_fn = BinaryCrossEntropyLoss(model, pos_weight=torch.tensor(float(num_neg)))
+    else:  # listwise losses need raw scores: Identity activation
+        model = CrossEncoder(base, num_labels=1, max_length=max_len, activation_fn=torch.nn.Identity())
+        loss_fn = LambdaLoss(model, mini_batch_size=8)
+    evaluator = reranking_evaluator(dev, dev_cands, doc_text, k=dev_docs, name="dev-rerank", batch_size=64,
+                                    max_words=max_words)
+    with autocast_ctx():
+        before = evaluator(model)[evaluator.primary_metric]  # sets the name_ prefix on primary_metric
+    args = CrossEncoderTrainingArguments(
+        output_dir=str(out_dir), num_train_epochs=epochs, max_steps=1 if smoke else -1,
+        per_device_train_batch_size=batch if loss == "pointwise" else 4,
+        per_device_eval_batch_size=batch, learning_rate=lr, weight_decay=0.01,
+        warmup_steps=0.1, lr_scheduler_type="linear", bf16=torch.cuda.is_available(),
+        eval_strategy="steps", eval_steps=0.1, save_strategy="steps", save_steps=0.1, save_total_limit=2,
+        logging_steps=0.01, logging_first_step=True, load_best_model_at_end=True,
+        metric_for_best_model=f"eval_{evaluator.primary_metric}", greater_is_better=True, report_to="none",
+        run_name=run_name, seed=42)
+    trainer = CrossEncoderTrainer(model=model, args=args, train_dataset=train_ds, eval_dataset=dev_ds,
+                                  loss=loss_fn, evaluator=evaluator,
+                                  callbacks=[EarlyStoppingCallback(early_stopping_patience=3)])
+    t0 = time.time()
+    trainer.train()
+    minutes = (time.time() - t0) / 60
+    with autocast_ctx():
+        after = evaluator(model)[evaluator.primary_metric]
+    if not smoke:
+        model.save_pretrained(str(out_dir / "final"))
+    return model, {"before": before, "after": after, "minutes": minutes,
+                   "train_rows": len(train_ds), "dev_rows": len(dev_ds)}
+
+
 def ce_scores(model: CrossEncoder, queries: list[dict], cands: list[list[str]], doc_text: dict[str, str], k: int,
               batch_size: int, max_words: int | None = None) -> torch.Tensor:
     """Cross-encoder score for each query's first k candidates: a (num_queries, k) float tensor.

@@ -30,6 +30,16 @@ STUDENT_ID=<your id> bash run.sh
 
 `run.sh` executes the pipeline notebooks in order (`notebooks/01_*.ipynb`, ...) and writes one submission per method to `outputs/submissions/<run>/<id>_final.csv`. Each notebook can also be run interactively; validation Recall@10 is printed and saved to `outputs/metrics/`.
 
+| Notebook | Step |
+| --- | --- |
+| `01_bm25` | BM25 baseline |
+| `02_dense` | e5-base-v2, zero-shot and fine-tuned |
+| `03_rerank` | cross-encoder re-ranker, run twice by `run.sh` (6-layer and 12-layer MiniLM) |
+| `04_crossfit` | the e5 + cross-encoder stack retrained on 5 folds of the training queries, to score each fold out of fold |
+| `05_final` | LightGBM LambdaRank over all signals → final submission |
+
+`04_crossfit` dominates the run time (about 70 minutes per fold on one RTX 5070; a finished fold is skipped on a rerun). `run.sh` retrains every model, so a full run takes about 8–9 hours.
+
 ## Repository layout
 
 | Path                            | Contents                                                            |

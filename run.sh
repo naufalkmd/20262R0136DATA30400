@@ -19,13 +19,14 @@ echo "python: $("$PYTHON" -c 'import sys; print(sys.executable)')"
 cd notebooks
 run() {   # run one pipeline notebook in place (90_* analysis notebooks are not part of the pipeline)
     echo "== running $1 ${2:-}"
-    env ${2:-} "$PYTHON" -m jupyter nbconvert --to notebook --execute --inplace --ExecutePreprocessor.timeout=14400 "$1"
+    env ${2:-} "$PYTHON" -m jupyter nbconvert --to notebook --execute --inplace --ExecutePreprocessor.timeout=43200 "$1"
 }
 run 01_bm25.ipynb
 run 02_dense.ipynb                                    # fine-tunes e5 (FINETUNE=1 by default)
 run 03_rerank.ipynb                                   # cross-encoder 1: 6-layer MiniLM
 run 03_rerank.ipynb "CE_MODEL=cross-encoder/ms-marco-MiniLM-L12-v2 CE_QUERY_WORDS=260"   # cross-encoder 2: 12-layer, reviews capped
-run 04_final.ipynb                                    # learned combination -> final submission
+run 04_crossfit.ipynb                                 # 5-fold cross-fitted stack: honest scores for training queries (~70 min per fold)
+run 05_final.ipynb                                    # learned combination -> final submission
 
 echo "final submission: outputs/submissions/final-ltr/${STUDENT_ID}_final.csv"
 echo "all submissions (one per method):"

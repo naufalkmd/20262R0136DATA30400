@@ -113,6 +113,53 @@ def retrieval_evaluator(queries: list[dict], cands: list[list[str]], doc_text: d
         name=name, batch_size=64, write_csv=False, query_prompt=query_prefix, corpus_prompt=passage_prefix)
 
 
+def finetune(base: str, train: list[dict], dev: list[dict], train_cands: list[list[str]], dev_cands: list[list[str]],
+             doc_text: dict[str, str], out_dir: Path, run_name: str, *, max_len: int = 512, epochs: int = 1,
+             lr: float = 2e-5, batch: int = 128, mini_batch: int = 16, neg_range: tuple[int, int] = (3, 30),
+             eval_corpus: int = 20000, query_prefix: str = "query: ", passage_prefix: str = "passage: ",
+             smoke: bool = False, device: str = "cuda") -> dict:
+    """Contrastive fine-tuning (CachedMultipleNegativesRankingLoss: in-batch negatives + one hard negative from
+    each query's `train_cands` ranks neg_range), early stopping on `dev`. Saves the best model to out_dir/final
+    (not in a smoke run: one step, nothing saved). Returns the dev metric before and after, and the minutes."""
+    import time
+    from sentence_transformers import SentenceTransformerTrainer, SentenceTransformerTrainingArguments
+    from sentence_transformers.base.sampler import BatchSamplers
+    from sentence_transformers.sentence_transformer.losses import CachedMultipleNegativesRankingLoss
+    from src.rerank import autocast_ctx
+
+    train_ds = triplet_dataset(train, train_cands, doc_text, neg_range, seed=42)
+    dev_ds = triplet_dataset(dev, dev_cands, doc_text, neg_range, seed=43)
+    evaluator = retrieval_evaluator(dev, dev_cands, doc_text, eval_corpus, "dev-ir", query_prefix, passage_prefix,
+                                    seed=42)
+    st = SentenceTransformer(base, device=device)  # fp32 weights; bf16 autocast during training
+    st.max_seq_length = max_len
+    with autocast_ctx():
+        before = evaluator(st)[evaluator.primary_metric]  # sets the name_ prefix on primary_metric
+    args = SentenceTransformerTrainingArguments(
+        output_dir=str(out_dir), num_train_epochs=epochs, max_steps=1 if smoke else -1,
+        per_device_train_batch_size=batch, per_device_eval_batch_size=batch, learning_rate=lr,
+        weight_decay=0.01, warmup_steps=0.1, lr_scheduler_type="linear", bf16=torch.cuda.is_available(),
+        batch_sampler=BatchSamplers.NO_DUPLICATES,
+        prompts={"anchor": query_prefix, "positive": passage_prefix, "negative": passage_prefix},
+        eval_strategy="steps", eval_steps=0.2, save_strategy="steps", save_steps=0.2, save_total_limit=2,
+        logging_steps=0.02, logging_first_step=True, load_best_model_at_end=True,
+        metric_for_best_model=f"eval_{evaluator.primary_metric}", greater_is_better=True, report_to="none",
+        run_name=run_name, seed=42)
+    trainer = SentenceTransformerTrainer(model=st, args=args, train_dataset=train_ds, eval_dataset=dev_ds,
+                                         loss=CachedMultipleNegativesRankingLoss(st, mini_batch_size=mini_batch),
+                                         evaluator=evaluator)
+    t0 = time.time()
+    trainer.train()
+    minutes = (time.time() - t0) / 60
+    with autocast_ctx():
+        after = evaluator(st)[evaluator.primary_metric]
+    if not smoke:
+        st.save_pretrained(str(out_dir / "final"))
+    del st, trainer
+    torch.cuda.empty_cache()
+    return {"metric": evaluator.primary_metric, "before": before, "after": after, "minutes": minutes}
+
+
 def review_embeddings(model, queries: list[dict], cache_path: Path, prefix: str, batch_size: int) -> torch.Tensor:
     """Each review encoded on its own: a (num_queries, 5, dim) fp16 tensor (every instance has exactly 5 reviews)."""
     def compute():

@@ -1,8 +1,10 @@
 """Learned combination of ranking signals (learning to rank with LightGBM's LambdaRank).
 
 One row per (query, candidate). Features are the stage scores (cross-encoder, e5, BM25) in several forms plus a
-few cheap text features; the label is 1 for the correct product. Trained on held-out dev queries only: the
-cross-encoder and e5 were fine-tuned on the training queries, so their scores there are over-confident.
+few cheap text features; the label is 1 for the correct product. Trained on queries whose scores come from models
+that never saw them: the held-out dev queries, plus (optionally) the training queries scored by cross-fitted models
+(04_crossfit). The full cross-encoder and e5 were fine-tuned on the training queries, so their own scores there are
+over-confident.
 """
 
 import math
@@ -101,8 +103,12 @@ def train(X: np.ndarray, y: np.ndarray, k: int, params: dict, rounds: int, names
 
 
 def cv_rounds(X: np.ndarray, y: np.ndarray, k: int, params: dict, folds: int, max_rounds: int,
-              seed: int, names: list[str] | None = None) -> tuple[int, float]:
-    """Pick the number of boosting rounds by query-grouped k-fold CV on Recall@10; returns (rounds, cv recall)."""
+              seed: int, names: list[str] | None = None, X_add: np.ndarray | None = None,
+              y_add: np.ndarray | None = None) -> tuple[int, float]:
+    """Pick the number of boosting rounds by query-grouped k-fold CV on Recall@10; returns (rounds, cv recall).
+
+    `X_add`, `y_add` (optional): extra training queries added to every fold's training part and never scored, so
+    the CV score stays a score on the queries of X alone (same folds, same seed, comparable with and without)."""
     n = len(y) // k
     perm = np.random.RandomState(seed).permutation(n)
     hits = np.zeros(max_rounds)
@@ -110,11 +116,15 @@ def cv_rounds(X: np.ndarray, y: np.ndarray, k: int, params: dict, folds: int, ma
         test_q = np.sort(perm[f::folds])
         train_q = np.setdiff1d(np.arange(n), test_q)
         rows = lambda qs: (qs[:, None] * k + np.arange(k)).ravel()
-        model = train(X[rows(train_q)], y[rows(train_q)], k, params, max_rounds, names)
+        Xf, yf = X[rows(train_q)], y[rows(train_q)]
+        if X_add is not None:
+            Xf, yf = np.vstack([Xf, X_add]), np.concatenate([yf, y_add])
+        model = train(Xf, yf, k, params, max_rounds, names)
         Xt, yt = X[rows(test_q)], y[rows(test_q)].reshape(len(test_q), k)
-        for r in range(1, max_rounds + 1):
-            s = model.predict(Xt, num_iteration=r).reshape(len(test_q), k)
-            top10 = np.argsort(-s, axis=1)[:, :10]
+        s = np.zeros(len(Xt))
+        for r in range(1, max_rounds + 1):  # add one tree at a time: the score after r rounds
+            s += model.predict(Xt, start_iteration=r - 1, num_iteration=1, raw_score=True)
+            top10 = np.argsort(-s.reshape(len(test_q), k), axis=1)[:, :10]
             hits[r - 1] += np.take_along_axis(yt, top10, axis=1).sum()
     best = int(hits.argmax()) + 1
     return best, hits[best - 1] / n
