@@ -34,8 +34,11 @@ FEATURES = ["ce", "e5", "bm25", "ce_z", "e5_z", "bm25_z", "ce_rank", "e5_rank", 
 
 
 def features(queries: list[dict], cands: list[list[str]], catalog: dict[str, dict], ce: torch.Tensor,
-             e5: torch.Tensor, bm25: torch.Tensor) -> np.ndarray:
-    """(num_queries * k, len(FEATURES)) float32 matrix, queries in order, candidates in retriever order."""
+             e5: torch.Tensor, bm25: torch.Tensor, extra: dict[str, torch.Tensor] | None = None) -> np.ndarray:
+    """(num_queries * k, num features) float32 matrix, queries in order, candidates in retriever order.
+
+    Columns: FEATURES, then for each `extra` signal (name -> (num_queries, k) tensor) its raw value and per-query
+    z-score, in the order of `extra_names(extra)`."""
     n, k = ce.shape
     blocks = []
     for s in (ce, e5, bm25):
@@ -70,7 +73,14 @@ def features(queries: list[dict], cands: list[list[str]], catalog: dict[str, dic
                 float(bool(it.get("description"))), float(bool(it.get("features"))),
                 review_len, mean_rating]
             row += 1
-    return np.hstack([score_feats, text_feats]).astype(np.float32)
+    parts = [score_feats, text_feats]
+    for name, x in (extra or {}).items():
+        parts.append(torch.stack([x, _z(x)], dim=2).reshape(n * k, 2).numpy())
+    return np.hstack(parts).astype(np.float32)
+
+
+def extra_names(extra: dict | None) -> list[str]:
+    return [f"{name}{suffix}" for name in (extra or {}) for suffix in ("", "_z")]
 
 
 def labels(queries: list[dict], cands: list[list[str]], k: int) -> np.ndarray:
@@ -84,14 +94,14 @@ def rank_with(model: lgb.Booster, X: np.ndarray, cands: list[list[str]], k: int)
     return [[c[j] for j in row] for c, row in zip(cands, order)]
 
 
-def train(X: np.ndarray, y: np.ndarray, k: int, params: dict, rounds: int) -> lgb.Booster:
+def train(X: np.ndarray, y: np.ndarray, k: int, params: dict, rounds: int, names: list[str] | None = None) -> lgb.Booster:
     n = len(y) // k
-    data = lgb.Dataset(X, y, group=[k] * n, feature_name=FEATURES)
+    data = lgb.Dataset(X, y, group=[k] * n, feature_name=names or FEATURES)
     return lgb.train(params, data, num_boost_round=rounds)
 
 
 def cv_rounds(X: np.ndarray, y: np.ndarray, k: int, params: dict, folds: int, max_rounds: int,
-              seed: int) -> tuple[int, float]:
+              seed: int, names: list[str] | None = None) -> tuple[int, float]:
     """Pick the number of boosting rounds by query-grouped k-fold CV on Recall@10; returns (rounds, cv recall)."""
     n = len(y) // k
     perm = np.random.RandomState(seed).permutation(n)
@@ -100,7 +110,7 @@ def cv_rounds(X: np.ndarray, y: np.ndarray, k: int, params: dict, folds: int, ma
         test_q = np.sort(perm[f::folds])
         train_q = np.setdiff1d(np.arange(n), test_q)
         rows = lambda qs: (qs[:, None] * k + np.arange(k)).ravel()
-        model = train(X[rows(train_q)], y[rows(train_q)], k, params, max_rounds)
+        model = train(X[rows(train_q)], y[rows(train_q)], k, params, max_rounds, names)
         Xt, yt = X[rows(test_q)], y[rows(test_q)].reshape(len(test_q), k)
         for r in range(1, max_rounds + 1):
             s = model.predict(Xt, num_iteration=r).reshape(len(test_q), k)

@@ -111,3 +111,26 @@ def retrieval_evaluator(queries: list[dict], cands: list[list[str]], doc_text: d
         relevant_docs={q["query_id"]: {q["item_id"]} for q in queries},
         accuracy_at_k=[1, 10], precision_recall_at_k=[10, 100], ndcg_at_k=[10], mrr_at_k=[10], map_at_k=[100],
         name=name, batch_size=64, write_csv=False, query_prompt=query_prefix, corpus_prompt=passage_prefix)
+
+
+def review_embeddings(model, queries: list[dict], cache_path: Path, prefix: str, batch_size: int) -> torch.Tensor:
+    """Each review encoded on its own: a (num_queries, 5, dim) fp16 tensor (every instance has exactly 5 reviews)."""
+    def compute():
+        texts = [r.get("text") or "" for q in queries for r in q["reviews"]]
+        assert len(texts) == 5 * len(queries), "expected exactly five reviews per query"
+        return encode(model, texts, prefix, batch_size).view(len(queries), 5, -1)
+    return cached(cache_path, compute)
+
+
+def candidate_similarity(q_emb: torch.Tensor, d_emb: torch.Tensor, cands: list[list[str]], item_pos: dict[str, int],
+                         k: int, device: str, batch_size: int = 500) -> torch.Tensor:
+    """Cosine similarity between each query vector and its first k candidates: (num_queries, k).
+    With per-review query vectors (num_queries, 5, dim), returns (num_queries, 5, k)."""
+    idx = torch.tensor([[item_pos[i] for i in c[:k]] for c in cands])
+    out = []
+    for s in range(0, len(cands), batch_size):
+        docs = d_emb[idx[s:s + batch_size]].to(device).float()                     # b x k x d
+        q = q_emb[s:s + batch_size].to(device).float()
+        sims = torch.einsum("bd,bkd->bk", q, docs) if q.dim() == 2 else torch.einsum("brd,bkd->brk", q, docs)
+        out.append(sims.cpu())
+    return torch.cat(out)
