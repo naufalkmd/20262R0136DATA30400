@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Reproduces the final Kaggle submission by executing the pipeline notebooks in order.
 # Usage (from the repository root, with the data in data/raw/):
-#   STUDENT_ID=<your id> bash run.sh                                 # full run: retrains every model (~8-9 h)
+#   STUDENT_ID=<your id> bash run.sh                                 # full run: retrains every model (~12 h)
 #   STUDENT_ID=<your id> MODELS_ZIP=<path/to/zip> bash run.sh         # fast run: the trained models from the README's
 #                                                                     # download link, then only 05_final
 #   Either way, add PYTHON=/path/to/python to use that environment instead of the active `python`.
@@ -31,10 +31,12 @@ run() {   # run one pipeline notebook in place (90_* analysis notebooks are not 
 }
 if [ -z "$MODELS_ZIP" ]; then
     run 01_bm25.ipynb
-    run 02_dense.ipynb                                # fine-tunes e5 (FINETUNE=1 by default)
+    run 02_dense.ipynb                                # fine-tunes e5, round 1: hard negatives from the zero-shot e5
+    run 02_dense.ipynb "NEG_FROM=dense-e5base-ft FT_PASSES=3"   # round 2, the retriever of every later step: e5 retrained
+                                                      # with hard negatives from round 1's rankings, 3 passes
     run 03_rerank.ipynb                               # cross-encoder 1: 6-layer MiniLM
     run 03_rerank.ipynb "CE_MODEL=cross-encoder/ms-marco-MiniLM-L12-v2 CE_QUERY_WORDS=260"   # cross-encoder 2: 12-layer, reviews capped
-    run 04_crossfit.ipynb                             # 5-fold cross-fitted stack: honest scores for training queries (~70 min per fold)
+    run 04_crossfit.ipynb                             # 5-fold cross-fitted stack: honest scores for training queries (~100 min per fold)
 fi
 run 05_final.ipynb                                    # learned combination -> final submission
 cd ..

@@ -35,7 +35,7 @@ From the repository root, with the data in `data/raw/` and the environment activ
 
 `run.sh` unpacks the fine-tuned e5 retriever, both fine-tuned cross-encoders and the out-of-fold scores from `04_crossfit` into `outputs/` (checking every file's checksum), then runs only `05_final`: candidate retrieval, cross-encoder scoring, training the LightGBM combiner and ranking. It ends by comparing the new submission with the one packed in the zip, which is the file uploaded to Kaggle. The zip was made after a full run with `python -m src.release pack`.
 
-### Full: retrain every model (about 8–9 hours on one RTX 5070)
+### Full: retrain every model (about 12 hours on one RTX 5070)
 
 ```bash
 STUDENT_ID=<your id> bash run.sh
@@ -46,12 +46,12 @@ STUDENT_ID=<your id> bash run.sh
 | Notebook | Step |
 | --- | --- |
 | `01_bm25` | BM25 baseline |
-| `02_dense` | e5-base-v2, zero-shot and fine-tuned |
+| `02_dense` | e5-base-v2: zero-shot and fine-tuned, run twice by `run.sh` (round 1; round 2 retrains it with hard negatives from round 1's rankings, 3 passes, and is the retriever of every later step) |
 | `03_rerank` | cross-encoder re-ranker, run twice by `run.sh` (6-layer and 12-layer MiniLM) |
 | `04_crossfit` | the e5 + cross-encoder stack retrained on 5 folds of the training queries, to score each fold out of fold |
 | `05_final` | LightGBM LambdaRank over all signals → final submission |
 
-`04_crossfit` dominates the run time (about 70 minutes per fold on one RTX 5070; a finished fold is skipped on a rerun). `run.sh` retrains every model, so a full run takes about 8–9 hours.
+`04_crossfit` dominates the run time (about 100 minutes per fold on one RTX 5070; a finished fold is skipped on a rerun). `run.sh` retrains every model, so a full run takes about 12 hours.
 
 ## Repository layout
 

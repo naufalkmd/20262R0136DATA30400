@@ -25,7 +25,9 @@ ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "outputs"
 DEFAULT_ZIP = OUT / "release" / "data304_models.zip"
 REFERENCE = OUT / "release" / "reference_final.csv"  # where unpack puts the packed submission
-MODELS = ("dense-e5base-ft", "rerank-minilm-pointwise", "rerank-minilm12-pointwise-q260")  # 05_final's retriever, CE, CE2
+RETRIEVER = "dense-e5base-ft-r2-p3"  # 05_final's default RETRIEVER_RUN (the round-2 e5)
+MODELS = (RETRIEVER, f"rerank-minilm-pointwise-{RETRIEVER}", f"rerank-minilm12-pointwise-q260-{RETRIEVER}")  # retriever, CE, CE2
+OOF_DIR = OUT / "oof" / RETRIEVER  # 04_crossfit's folds for that retriever
 N_FOLDS = 5  # 04_crossfit's N_FOLDS
 FINAL_RUN = "final-ltr"  # 05_final's RUN
 MANIFEST = "manifest.json"
@@ -48,9 +50,10 @@ def pack(zip_path: Path, submission: Path, allow_partial: bool) -> None:
     missing = [m for m in MODELS if not (OUT / "models" / m / "final" / "model.safetensors").exists()]
     if missing:
         sys.exit(f"missing trained models {missing}: run the full run.sh first")
-    folds = sorted((OUT / "oof").glob("fold*.pt"))
+    folds = sorted(OOF_DIR.glob("fold*.pt"))
     if len(folds) != N_FOLDS and not allow_partial:
-        sys.exit(f"{len(folds)} of {N_FOLDS} cross-fitted folds in outputs/oof/: run 04_crossfit for all folds, then 05_final")
+        sys.exit(f"{len(folds)} of {N_FOLDS} cross-fitted folds in {OOF_DIR.relative_to(ROOT).as_posix()}/: "
+                 "run 04_crossfit for all folds, then 05_final")
     if not submission.exists():
         sys.exit(f"{submission} not found: run 05_final with SUBMIT=1")
     files = [p for m in MODELS for p in sorted((OUT / "models" / m / "final").rglob("*")) if p.is_file()] + folds
