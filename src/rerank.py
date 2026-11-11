@@ -137,26 +137,69 @@ def ce_scores(model: CrossEncoder, queries: list[dict], cands: list[list[str]], 
     (`pair_lengths`; checked token-for-token against the tokenizer). Pairs are scored sorted by length so each
     batch needs little padding (bf16 autocast, as in training).
     """
-    tok, max_len = model.tokenizer, model.max_length
-    budget = max_len - tok.num_special_tokens_to_add(pair=True)
+    tok = model.tokenizer
+    budget = model.max_length - tok.num_special_tokens_to_add(pair=True)
     # full token lists: the truncation rule depends on each side's true length, not a pre-cut one
     q_ids = tok([ce_query_text(q, max_words) for q in queries], add_special_tokens=False, verbose=False)["input_ids"]
-    item_list = sorted({i for c in cands for i in c[:k]})
-    item_pos = {i: n for n, i in enumerate(item_list)}
-    p_ids = tok([doc_text[i] for i in item_list], add_special_tokens=False, verbose=False)["input_ids"]
-
+    item_pos, p_ids = _tokenize_products(tok, cands, doc_text, k)
     pairs = []  # (query index, product index, kept query tokens, kept product tokens)
     for qi, c in enumerate(cands):
         assert len(c) >= k, "every query needs at least k candidates"
         for i in c[:k]:
             pi = item_pos[i]
             pairs.append((qi, pi) + pair_lengths(len(q_ids[qi]), len(p_ids[pi]), budget))
+    return _score_pairs(model, q_ids, p_ids, pairs, batch_size).view(len(queries), k)
+
+
+def review_ce_scores(model: CrossEncoder, queries: list[dict], cands: list[list[str]], doc_text: dict[str, str],
+                     k: int, batch_size: int, chunk: int = 2000) -> torch.Tensor:
+    """Cross-encoder score of each review on its own against each of the query's first k candidates: a
+    (num_queries, 5, k) float tensor.
+
+    The joined reviews are cut to fit the 512-token limit (for a typical query only the first two or three reviews
+    fit beside the product text), so scoring each review alone lets the cross-encoder read all five. Same pair
+    assembly and truncation as `ce_scores`; each text is tokenised once and `chunk` queries are scored at a time
+    to bound memory.
+    """
+    tok = model.tokenizer
+    budget = model.max_length - tok.num_special_tokens_to_add(pair=True)
+    texts = [r.get("text") or "" for q in queries for r in q["reviews"]]
+    assert len(texts) == 5 * len(queries), "expected exactly five reviews per query"
+    r_ids = tok(texts, add_special_tokens=False, verbose=False)["input_ids"]
+    item_pos, p_ids = _tokenize_products(tok, cands, doc_text, k)
+    out = torch.empty(len(queries), 5, k)
+    for s in range(0, len(queries), chunk):
+        e = min(s + chunk, len(queries))
+        pairs = []  # (review index, product index, kept review tokens, kept product tokens)
+        for qi in range(s, e):
+            assert len(cands[qi]) >= k, "every query needs at least k candidates"
+            for ri in range(5 * qi, 5 * qi + 5):
+                for i in cands[qi][:k]:
+                    pi = item_pos[i]
+                    pairs.append((ri, pi) + pair_lengths(len(r_ids[ri]), len(p_ids[pi]), budget))
+        out[s:e] = _score_pairs(model, r_ids, p_ids, pairs, batch_size,
+                                desc=f"Scoring reviews of queries {s}-{e}").view(e - s, 5, k)
+    return out
+
+
+def _tokenize_products(tok, cands: list[list[str]], doc_text: dict[str, str], k: int):
+    """Token ids of every product among the first k candidates: ({item_id: position}, [ids per position])."""
+    item_list = sorted({i for c in cands for i in c[:k]})
+    item_pos = {i: n for n, i in enumerate(item_list)}
+    return item_pos, tok([doc_text[i] for i in item_list], add_special_tokens=False, verbose=False)["input_ids"]
+
+
+def _score_pairs(model: CrossEncoder, q_ids: list[list[int]], p_ids: list[list[int]],
+                 pairs: list[tuple[int, int, int, int]], batch_size: int, desc: str = "Scoring") -> torch.Tensor:
+    """Scores of (query index, product index, kept query tokens, kept product tokens) pairs, in the order given.
+    Pairs are scored sorted by length so each batch needs little padding (bf16 autocast, as in training)."""
+    tok = model.tokenizer
     order = np.argsort([-(a + b) for _, _, a, b in pairs], kind="stable")
     cls, sep, pad = tok.cls_token_id, tok.sep_token_id, tok.pad_token_id
     scores = torch.empty(len(pairs))
     model.eval()
     with autocast_ctx(), torch.inference_mode():
-        for s in tqdm(range(0, len(order), batch_size), desc="Scoring", unit="batch"):
+        for s in tqdm(range(0, len(order), batch_size), desc=desc, unit="batch"):
             idx = order[s:s + batch_size]
             width = max(pairs[j][2] + pairs[j][3] for j in idx) + 3
             ids = torch.full((len(idx), width), pad, dtype=torch.long)
@@ -173,7 +216,7 @@ def ce_scores(model: CrossEncoder, queries: list[dict], cands: list[list[str]], 
             if model.activation_fn is not None:
                 out = model.activation_fn(out)
             scores[torch.from_numpy(idx)] = out.view(-1).cpu()
-    return scores.view(len(queries), k)
+    return scores
 
 
 def pair_lengths(n1: int, n2: int, budget: int) -> tuple[int, int]:
@@ -194,18 +237,22 @@ def pair_lengths(n1: int, n2: int, budget: int) -> tuple[int, int]:
 
 def cached_ce_scores(path, load_model, stamp: str, queries: list[dict], cands: list[list[str]],
                      doc_text: dict[str, str], k: int, batch_size: int = 128,
-                     max_words: int | None = None) -> torch.Tensor:
+                     max_words: int | None = None, per_review: bool = False) -> torch.Tensor:
     """Cross-encoder scores from `path` if they were made by the model `stamp` for exactly these candidates;
-    otherwise computed with `load_model()` (called only when needed) and saved."""
+    otherwise computed with `load_model()` (called only when needed) and saved. `per_review`: each review scored
+    alone (`review_ce_scores`, (num_queries, 5, k); `max_words` does not apply)."""
     items = [c[:k] for c in cands]
     if path.exists():
         cache = torch.load(path)
-        if cache["items"] == items and cache.get("ce") == stamp:
+        if cache["items"] == items and cache.get("ce") == stamp and cache.get("per_review", False) == per_review:
             return cache["scores"]
         print(f"{path.name}: candidates or cross-encoder changed, re-scoring")
-    s = ce_scores(load_model(), queries, cands, doc_text, k, batch_size, max_words)
+    if per_review:
+        s = review_ce_scores(load_model(), queries, cands, doc_text, k, batch_size)
+    else:
+        s = ce_scores(load_model(), queries, cands, doc_text, k, batch_size, max_words)
     path.parent.mkdir(parents=True, exist_ok=True)
-    torch.save({"items": items, "scores": s, "ce": stamp}, path)
+    torch.save({"items": items, "scores": s, "ce": stamp, "per_review": per_review}, path)
     return s
 
 
