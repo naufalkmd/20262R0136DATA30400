@@ -80,20 +80,24 @@ def dense_search(q_emb: torch.Tensor, d_emb: torch.Tensor, item_ids: list[str], 
 
 
 def triplet_dataset(queries: list[dict], cands: list[list[str]], doc_text: dict[str, str], neg_range: tuple[int, int],
-                    seed: int) -> Dataset:
+                    seed: int, passes: int = 1) -> Dataset:
     """(anchor, positive, negative) rows for MultipleNegativesRankingLoss.
 
     anchor = the five reviews joined, positive = the correct product, negative = one wrong product drawn from the
     retriever's ranks neg_range[0]..neg_range[1]-1 (a hard negative; never the correct product, since each query
-    has exactly one). Prefixes ("query: " / "passage: ") are added by the trainer's `prompts`, not here.
+    has exactly one). With `passes` > 1 every query appears `passes` times, each time with a different hard negative
+    (like that many epochs with fresh negatives; the no-duplicates batch sampler keeps a query's copies in different
+    batches). Prefixes ("query: " / "passage: ") are added by the trainer's `prompts`, not here.
     """
     rng = random.Random(seed)
     rows = {"anchor": [], "positive": [], "negative": []}
     for q, c in zip(queries, cands):
         wrong = [i for i in c[neg_range[0]:neg_range[1]] if i != q["item_id"]]
-        rows["anchor"].append(query_text(q))
-        rows["positive"].append(doc_text[q["item_id"]])
-        rows["negative"].append(doc_text[rng.choice(wrong)])
+        negatives = [rng.choice(wrong)] if passes == 1 else rng.sample(wrong, min(passes, len(wrong)))
+        for neg in negatives:
+            rows["anchor"].append(query_text(q))
+            rows["positive"].append(doc_text[q["item_id"]])
+            rows["negative"].append(doc_text[neg])
     return Dataset.from_dict(rows)
 
 
@@ -117,17 +121,20 @@ def finetune(base: str, train: list[dict], dev: list[dict], train_cands: list[li
              doc_text: dict[str, str], out_dir: Path, run_name: str, *, max_len: int = 512, epochs: int = 1,
              lr: float = 2e-5, batch: int = 128, mini_batch: int = 16, neg_range: tuple[int, int] = (3, 30),
              eval_corpus: int = 20000, query_prefix: str = "query: ", passage_prefix: str = "passage: ",
-             smoke: bool = False, device: str = "cuda") -> dict:
+             passes: int = 1, smoke: bool = False, device: str = "cuda") -> dict:
     """Contrastive fine-tuning (CachedMultipleNegativesRankingLoss: in-batch negatives + one hard negative from
-    each query's `train_cands` ranks neg_range), early stopping on `dev`. Saves the best model to out_dir/final
-    (not in a smoke run: one step, nothing saved). Returns the dev metric before and after, and the minutes."""
+    each query's `train_cands` ranks neg_range), early stopping on `dev`. `passes` > 1: each training query is
+    seen that many times, each time with a different hard negative (evaluated every 0.1 of training instead of
+    0.2). Saves the best model to out_dir/final (not in a smoke run: one step, nothing saved). Returns the dev
+    metric before and after, and the minutes."""
     import time
     from sentence_transformers import SentenceTransformerTrainer, SentenceTransformerTrainingArguments
     from sentence_transformers.base.sampler import BatchSamplers
     from sentence_transformers.sentence_transformer.losses import CachedMultipleNegativesRankingLoss
     from src.rerank import autocast_ctx
 
-    train_ds = triplet_dataset(train, train_cands, doc_text, neg_range, seed=42)
+    train_ds = triplet_dataset(train, train_cands, doc_text, neg_range, seed=42, passes=passes)
+    every = 0.2 if passes == 1 else 0.1
     dev_ds = triplet_dataset(dev, dev_cands, doc_text, neg_range, seed=43)
     evaluator = retrieval_evaluator(dev, dev_cands, doc_text, eval_corpus, "dev-ir", query_prefix, passage_prefix,
                                     seed=42)
@@ -141,7 +148,7 @@ def finetune(base: str, train: list[dict], dev: list[dict], train_cands: list[li
         weight_decay=0.01, warmup_steps=0.1, lr_scheduler_type="linear", bf16=torch.cuda.is_available(),
         batch_sampler=BatchSamplers.NO_DUPLICATES,
         prompts={"anchor": query_prefix, "positive": passage_prefix, "negative": passage_prefix},
-        eval_strategy="steps", eval_steps=0.2, save_strategy="steps", save_steps=0.2, save_total_limit=2,
+        eval_strategy="steps", eval_steps=every, save_strategy="steps", save_steps=every, save_total_limit=2,
         logging_steps=0.02, logging_first_step=True, load_best_model_at_end=True,
         metric_for_best_model=f"eval_{evaluator.primary_metric}", greater_is_better=True, report_to="none",
         run_name=run_name, seed=42)
