@@ -22,7 +22,20 @@ Download the provided dataset and place these files in `data/raw/`:
 
 ## Reproducing the final submission
 
-From the repository root, with the data in `data/raw/`:
+From the repository root, with the data in `data/raw/` and the environment active (or `PYTHON=/path/to/python` added to the command). Both ways write the final submission to `outputs/submissions/final-ltr/<id>_final.csv`.
+
+### Fast: with the trained models (about 80 minutes on one RTX 5070)
+
+1. Download `data304_models.zip` (about 0.6 GB) from **[Google Drive](DRIVE_LINK)**. SHA-256: `ZIP_SHA256`.
+2. Run:
+
+   ```bash
+   MODELS_ZIP=path/to/data304_models.zip STUDENT_ID=<your id> bash run.sh
+   ```
+
+`run.sh` unpacks the fine-tuned e5 retriever, both fine-tuned cross-encoders and the out-of-fold scores from `04_crossfit` into `outputs/` (checking every file's checksum), then runs only `05_final`: candidate retrieval, cross-encoder scoring, training the LightGBM combiner and ranking. It ends by comparing the new submission with the one packed in the zip, which is the file uploaded to Kaggle. The zip was made after a full run with `python -m src.release pack`.
+
+### Full: retrain every model (about 8–9 hours on one RTX 5070)
 
 ```bash
 STUDENT_ID=<your id> bash run.sh
@@ -46,7 +59,7 @@ STUDENT_ID=<your id> bash run.sh
 | ------------------------------- | ------------------------------------------------------------------- |
 | `notebooks/01_*.ipynb`, ...   | Pipeline stages, run in order by `run.sh`                         |
 | `notebooks/9*_*.ipynb`        | Analysis of saved runs (e.g. `90_error_analysis.ipynb`)           |
-| `src/`                        | Shared code imported by the notebooks                               |
+| `src/`                        | Shared code imported by the notebooks; `src/release.py` packs and unpacks the trained models |
 | `run.sh`, `environment.yml` | Reproduction script and conda environment                           |
 | `experiments/log.md`          | One line per run: method, settings, validation and Kaggle Recall@10 |
 | `docs/`                       | Local research notes and course material (not tracked)              |
