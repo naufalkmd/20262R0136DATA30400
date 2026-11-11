@@ -104,27 +104,36 @@ def train(X: np.ndarray, y: np.ndarray, k: int, params: dict, rounds: int, names
 
 def cv_rounds(X: np.ndarray, y: np.ndarray, k: int, params: dict, folds: int, max_rounds: int,
               seed: int, names: list[str] | None = None, X_add: np.ndarray | None = None,
-              y_add: np.ndarray | None = None) -> tuple[int, float]:
+              y_add: np.ndarray | None = None, repeats: int = 1, smooth: int = 1, curve: bool = False):
     """Pick the number of boosting rounds by query-grouped k-fold CV on Recall@10; returns (rounds, cv recall).
 
     `X_add`, `y_add` (optional): extra training queries added to every fold's training part and never scored, so
-    the CV score stays a score on the queries of X alone (same folds, same seed, comparable with and without)."""
+    the CV score stays a score on the queries of X alone (same folds, same seed, comparable with and without).
+    `repeats` > 1 averages the per-round CV curve over that many different fold splits (seeds seed, seed + 1, ...),
+    and an odd `smooth` > 1 averages it over a centred window of that many rounds, so that a lucky spike in a noisy
+    curve does not choose the rounds; the returned recall is then the averaged curve's value. The defaults (one
+    split, no smoothing) give exactly the earlier results. `curve`: also return the per-round curve (array)."""
+    assert smooth >= 1 and smooth % 2 == 1, "smooth must be an odd number of rounds"
     n = len(y) // k
-    perm = np.random.RandomState(seed).permutation(n)
+    rows = lambda qs: (qs[:, None] * k + np.arange(k)).ravel()
     hits = np.zeros(max_rounds)
-    for f in range(folds):
-        test_q = np.sort(perm[f::folds])
-        train_q = np.setdiff1d(np.arange(n), test_q)
-        rows = lambda qs: (qs[:, None] * k + np.arange(k)).ravel()
-        Xf, yf = X[rows(train_q)], y[rows(train_q)]
-        if X_add is not None:
-            Xf, yf = np.vstack([Xf, X_add]), np.concatenate([yf, y_add])
-        model = train(Xf, yf, k, params, max_rounds, names)
-        Xt, yt = X[rows(test_q)], y[rows(test_q)].reshape(len(test_q), k)
-        s = np.zeros(len(Xt))
-        for r in range(1, max_rounds + 1):  # add one tree at a time: the score after r rounds
-            s += model.predict(Xt, start_iteration=r - 1, num_iteration=1, raw_score=True)
-            top10 = np.argsort(-s.reshape(len(test_q), k), axis=1)[:, :10]
-            hits[r - 1] += np.take_along_axis(yt, top10, axis=1).sum()
-    best = int(hits.argmax()) + 1
-    return best, hits[best - 1] / n
+    for rep in range(repeats):
+        perm = np.random.RandomState(seed + rep).permutation(n)
+        for f in range(folds):
+            test_q = np.sort(perm[f::folds])
+            train_q = np.setdiff1d(np.arange(n), test_q)
+            Xf, yf = X[rows(train_q)], y[rows(train_q)]
+            if X_add is not None:
+                Xf, yf = np.vstack([Xf, X_add]), np.concatenate([yf, y_add])
+            model = train(Xf, yf, k, params, max_rounds, names)
+            Xt, yt = X[rows(test_q)], y[rows(test_q)].reshape(len(test_q), k)
+            s = np.zeros(len(Xt))
+            for r in range(1, max_rounds + 1):  # add one tree at a time: the score after r rounds
+                s += model.predict(Xt, start_iteration=r - 1, num_iteration=1, raw_score=True)
+                top10 = np.argsort(-s.reshape(len(test_q), k), axis=1)[:, :10]
+                hits[r - 1] += np.take_along_axis(yt, top10, axis=1).sum()
+    rec = hits / (n * repeats)
+    if smooth > 1:  # centred moving average; the edges repeat the first / last value
+        rec = np.convolve(np.pad(rec, smooth // 2, mode="edge"), np.ones(smooth) / smooth, mode="valid")
+    best = int(rec.argmax()) + 1
+    return (best, rec[best - 1], rec) if curve else (best, rec[best - 1])
