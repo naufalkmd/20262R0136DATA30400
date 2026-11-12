@@ -67,7 +67,7 @@ def main():
 
     groups = {
         "models": (sorted(OUT.glob("models/**/model.safetensors")), check_model),
-        "caches": (sorted(p for d in ("embeddings", "rerank_scores", "oof") for p in OUT.glob(f"{d}/**/*.pt")), check_pt),
+        "caches": (sorted(p for d in ("embeddings", "rerank_scores", "oof", "stage1") for p in OUT.glob(f"{d}/**/*.pt")), check_pt),
         "json": (sorted(p for d in ("predictions", "metrics") for p in OUT.glob(f"{d}/**/*.json")),
                  lambda p: json.loads(p.read_text(encoding="utf-8")) and None),
     }
