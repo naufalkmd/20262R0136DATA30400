@@ -1,12 +1,13 @@
 """Trained models for the fast reproduction path (README, "Reproducing the final submission").
 
-    python -m src.release pack               # after a full run.sh: zip what 05_final needs -> upload the zip
+    python -m src.release pack               # after a full run.sh: zip what 05_final and 06 need -> upload the zip
     python -m src.release unpack <zip>       # run.sh does this when MODELS_ZIP is set
     python -m src.release compare <csv>      # a reproduced submission vs the one packed with the models
 
-The zip holds the fine-tuned e5 retriever, both fine-tuned cross-encoders, 04_crossfit's out-of-fold scores, the final
-submission they produced (as a reference) and a manifest with a SHA-256 per file. With it, run.sh runs only
-05_final (retrieval, cross-encoder scoring, LightGBM training and ranking) instead of retraining every model.
+The zip holds the fine-tuned E5 v1 retriever, both fine-tuned cross-encoders, the long-context cross-encoder of stage
+3, 04_crossfit's out-of-fold scores, the final submission they produced (as a reference) and a manifest with a SHA-256
+per file. With it, run.sh runs only 05_final and 06_long_context (retrieval, scoring, LightGBM training and ranking)
+instead of retraining every model.
 Output: file names, counts and checksums only.
 """
 
@@ -25,11 +26,13 @@ ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "outputs"
 DEFAULT_ZIP = OUT / "release" / "data304_models.zip"
 REFERENCE = OUT / "release" / "reference_final.csv"  # where unpack puts the packed submission
-RETRIEVER = "dense-e5base-ft-r2-p3"  # 05_final's default RETRIEVER_RUN (the round-2 e5)
-MODELS = (RETRIEVER, f"rerank-minilm-pointwise-{RETRIEVER}", f"rerank-minilm12-pointwise-q260-{RETRIEVER}")  # retriever, CE, CE2
+RETRIEVER = "dense-e5basev1-ft-r2-p3"  # 05_final's default RETRIEVER_RUN (the round-2 E5 v1)
+STAGE3 = "s3-modernbert-msmarco-top30"  # 06_long_context's default RUN (the long-context cross-encoder)
+MODELS = (RETRIEVER, f"rerank-minilm-pointwise-{RETRIEVER}", f"rerank-minilm12-pointwise-q260-{RETRIEVER}",
+          STAGE3)  # retriever, CE, CE2, stage-3 CE
 OOF_DIR = OUT / "oof" / RETRIEVER  # 04_crossfit's folds for that retriever
 N_FOLDS = 5  # 04_crossfit's N_FOLDS
-FINAL_RUN = "final-ltr"  # 05_final's RUN
+FINAL_RUN = STAGE3  # the run whose submission is final (06_long_context)
 MANIFEST = "manifest.json"
 REF_IN_ZIP = "reference/final_submission.csv"
 
@@ -55,10 +58,11 @@ def pack(zip_path: Path, submission: Path, allow_partial: bool) -> None:
         sys.exit(f"{len(folds)} of {N_FOLDS} cross-fitted folds in {OOF_DIR.relative_to(ROOT).as_posix()}/: "
                  "run 04_crossfit for all folds, then 05_final")
     if not submission.exists():
-        sys.exit(f"{submission} not found: run 05_final with SUBMIT=1")
+        sys.exit(f"{submission} not found: run 05_final (STAGE1=1) and 06_long_context with SUBMIT=1")
     files = [p for m in MODELS for p in sorted((OUT / "models" / m / "final").rglob("*")) if p.is_file()] + folds
     if submission.stat().st_mtime < max(p.stat().st_mtime for p in files):
-        sys.exit(f"{submission.relative_to(ROOT)} is older than the models or folds: run 05_final again so it matches them")
+        sys.exit(f"{submission.relative_to(ROOT)} is older than the models or folds: run 05_final and 06_long_context "
+                 "again so it matches them")
 
     entries = {p.relative_to(ROOT).as_posix(): p for p in files}
     entries[REF_IN_ZIP] = submission
@@ -130,7 +134,8 @@ def main() -> None:
     sub = parser.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("pack", help="zip the trained models, fold scores and final submission")
     p.add_argument("--out", type=Path, default=DEFAULT_ZIP)
-    p.add_argument("--submission", type=Path, default=None, help="default: outputs/submissions/final-ltr/<STUDENT_ID>_final.csv")
+    p.add_argument("--submission", type=Path, default=None,
+                   help=f"default: outputs/submissions/{FINAL_RUN}/<STUDENT_ID>_final.csv")
     p.add_argument("--allow-partial-folds", action="store_true", help="pack even if 04_crossfit has not run every fold")
     u = sub.add_parser("unpack", help="extract a packed zip into outputs/ and check every file's checksum")
     u.add_argument("zip", type=Path)
