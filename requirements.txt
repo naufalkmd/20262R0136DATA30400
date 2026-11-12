@@ -1,6 +1,7 @@
 # torch is installed separately (CUDA 12.8 build): pip install torch==2.11.0 --index-url https://download.pytorch.org/whl/cu128
 sentence-transformers==6.2.0
 transformers==5.20.2
+safetensors==0.8.0
 datasets==5.1.0
 accelerate==1.15.0
 peft==0.21.2
