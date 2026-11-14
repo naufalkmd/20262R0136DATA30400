@@ -61,7 +61,7 @@ STUDENT_ID=<your id> bash run.sh
 | Path                            | Contents                                                            |
 | ------------------------------- | ------------------------------------------------------------------- |
 | `notebooks/01_*.ipynb`, ...   | Pipeline stages, run in order by `run.sh`                         |
-| `notebooks/9*_*.ipynb`        | Analysis of saved runs (e.g. `90_error_analysis.ipynb`)           |
+| `notebooks/9*_*.ipynb`        | Analysis of saved runs (`91_case_study.ipynb`: one query's reviews and ranked products side by side) |
 | `src/`                        | Shared code imported by the notebooks; `src/release.py` packs and unpacks the trained models |
 | `run.sh`, `environment.yml` | Reproduction script and conda environment                           |
 | `experiments/log.md`          | One line per run: method, settings, validation and Kaggle Recall@10 |
