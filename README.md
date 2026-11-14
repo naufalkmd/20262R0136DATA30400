@@ -22,15 +22,15 @@ Download the provided dataset and place these files in `data/raw/`:
 
 ## Reproducing the final submission
 
-From the repository root, with the data in `data/raw/` and the environment active (or `PYTHON=/path/to/python` added to the command). Both ways write the final submission to `outputs/submissions/s3-modernbert-msmarco-top30/<id>_final.csv`.
+From the repository root, with the data in `data/raw/` and the environment active (or `PYTHON=/path/to/python` added to the command). Both ways write the final submission to `outputs/submissions/s3-modernbert-msmarco-top30/2024320084_final.csv` (files are named after the student ID; set `STUDENT_ID` to use another).
 
 ### Fast: with the trained models (about FAST_TIME on one RTX 5070)
 
-1. Download `data304_models.zip` (about 0.6 GB) from **[Google Drive](DRIVE_LINK)**. SHA-256: `ZIP_SHA256`.
+1. Download `data304_models.zip` (about 1.1 GB) from **[Google Drive](https://drive.google.com/file/d/1yooifz0xCqgP4ItdfZrplQNti8bZDpBy/view?usp=sharing)**. SHA-256: `0c3af6d087b0e13207bd6021f04d3f27b28de57a1d55879e22d199cf72649e46`.
 2. Run:
 
    ```bash
-   MODELS_ZIP=path/to/data304_models.zip STUDENT_ID=<your id> bash run.sh
+   MODELS_ZIP=path/to/data304_models.zip bash run.sh
    ```
 
 `run.sh` unpacks the fine-tuned E5 retriever, both fine-tuned cross-encoders, the long-context cross-encoder and the out-of-fold scores from `04_crossfit` into `outputs/` (checking every file's checksum), then runs only `05_final` and `06_long_context`: candidate retrieval, cross-encoder scoring, training the LightGBM combiner, long-context re-scoring of the top 30 and ranking. It ends by comparing the new submission with the one packed in the zip, which is the file uploaded to Kaggle. The zip was made after a full run with `python -m src.release pack`.
@@ -38,33 +38,33 @@ From the repository root, with the data in `data/raw/` and the environment activ
 ### Full: retrain every model (about 17 hours on one RTX 5070)
 
 ```bash
-STUDENT_ID=<your id> bash run.sh
+bash run.sh
 ```
 
-`run.sh` executes the pipeline notebooks in order (`notebooks/01_*.ipynb`, ...) and writes one submission per method to `outputs/submissions/<run>/<id>_final.csv`. Each notebook can also be run interactively; validation Recall@10 is printed and saved to `outputs/metrics/`.
+`run.sh` executes the pipeline notebooks in order (`notebooks/01_*.ipynb`, ...) and writes one submission per method to `outputs/submissions/<run>/2024320084_final.csv`. Each notebook can also be run interactively; validation Recall@10 is printed and saved to `outputs/metrics/`.
 
-| Notebook | Step |
-| --- | --- |
-| `01_bm25` | BM25 baseline |
-| `02_dense` | E5 v1 (`intfloat/e5-base`): zero-shot and fine-tuned, run twice by `run.sh` (round 1; round 2 retrains it with hard negatives from round 1's rankings, 3 passes, and is the retriever of every later step) |
-| `03_rerank` | cross-encoder re-ranker, run twice by `run.sh` (6-layer and 12-layer MiniLM) |
-| `04_crossfit` | the E5 + cross-encoder stack retrained on 5 folds of the training queries, to score each fold out of fold |
-| `05_final` | LightGBM LambdaRank over all signals (stage 2); with `STAGE1=1` it also saves its scores for stage 3 |
-| `06_long_context` | ModernBERT cross-encoder (1,536 tokens) re-scores stage 2's top 30 → final submission |
+| Notebook            | Step                                                                                                                                                                                                           |
+| ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `01_bm25`         | BM25 baseline                                                                                                                                                                                                  |
+| `02_dense`        | E5 (`intfloat/e5-base`): zero-shot and fine-tuned, run twice by `run.sh` (round 1; round 2 retrains it with hard negatives from round 1's rankings, 3 epochs, and is the retriever of every later step) |
+| `03_rerank`       | cross-encoder re-ranker, run twice by `run.sh` (6-layer and 12-layer MiniLM)                                                                                                                                 |
+| `04_crossfit`     | the E5 + cross-encoder stack retrained on 5 folds of the training queries, to score each fold out of fold                                                                                                      |
+| `05_final`        | LightGBM LambdaRank over all signals (stage 2); with `STAGE1=1` it also saves its scores for stage 3                                                                                                         |
+| `06_long_context` | ModernBERT cross-encoder (1,536 tokens) re-scores stage 2's top 30 → final submission                                                                                                                         |
 
-`04_crossfit` dominates the run time (about 100 minutes per fold on one RTX 5070; a finished fold is skipped on a rerun), followed by `06_long_context` (about 4.5 hours). `run.sh` retrains every model, so a full run takes about 17 hours.
+`04_crossfit` dominates the run time (about 105 minutes per fold on one RTX 5070; a finished fold is skipped on a rerun), followed by `06_long_context` (about 4.75 hours). `run.sh` retrains every model, so a full run takes about 17 hours.
 
 **Pretrained models** (each checked against its public training-data documentation, as the course requires): `intfloat/e5-base` (E5 paper, arXiv:2212.03533, Table 9), `cross-encoder/ms-marco-MiniLM-L6-v2` and `-L12-v2` (MS MARCO), `tomaarsen/reranker-msmarco-ModernBERT-base-lambdaloss` (ModernBERT-base trained on MS MARCO).
 
 ## Repository layout
 
-| Path                            | Contents                                                            |
-| ------------------------------- | ------------------------------------------------------------------- |
-| `notebooks/01_*.ipynb`, ...   | Pipeline stages, run in order by `run.sh`                         |
+| Path                            | Contents                                                                                               |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| `notebooks/01_*.ipynb`, ...   | Pipeline stages, run in order by `run.sh`                                                            |
 | `notebooks/9*_*.ipynb`        | Analysis of saved runs (`91_case_study.ipynb`: one query's reviews and ranked products side by side) |
-| `src/`                        | Shared code imported by the notebooks; `src/release.py` packs and unpacks the trained models |
-| `run.sh`, `environment.yml` | Reproduction script and conda environment                           |
-| `experiments/log.md`          | One line per run: method, settings, validation and Kaggle Recall@10 |
-| `docs/`                       | Local research notes and course material (not tracked)              |
-| `data/raw/`                   | Provided dataset (not tracked, read-only)                           |
-| `outputs/`                    | Predictions, models and submission files (not tracked, regenerable) |
+| `src/`                        | Shared code imported by the notebooks; `src/release.py` packs and unpacks the trained models         |
+| `run.sh`, `environment.yml` | Reproduction script and conda environment                                                              |
+| `experiments/log.md`          | One line per run: method, settings, validation and Kaggle Recall@10                                    |
+| `docs/`                       | Local research notes and course material (not tracked)                                                 |
+| `data/raw/`                   | Provided dataset (not tracked, read-only)                                                              |
+| `outputs/`                    | Predictions, models and submission files (not tracked, regenerable)                                    |

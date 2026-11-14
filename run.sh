@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Reproduces the final Kaggle submission by executing the pipeline notebooks in order.
 # Usage (from the repository root, with the data in data/raw/):
-#   STUDENT_ID=<your id> bash run.sh                                 # full run: retrains every model (~17 h)
-#   STUDENT_ID=<your id> MODELS_ZIP=<path/to/zip> bash run.sh         # fast run: the trained models from the README's
+#   bash run.sh                                                      # full run: retrains every model (~17 h)
+#   MODELS_ZIP=<path/to/zip> bash run.sh                             # fast run: the trained models from the README's
 #                                                                     # download link, then only 05_final and 06
-#   Either way, add PYTHON=/path/to/python to use that environment instead of the active `python`.
+#   Either way, STUDENT_ID=<id> names the submission files (default 2024320084), and PYTHON=/path/to/python
+#   runs that environment instead of the active `python`.
 set -euo pipefail
 
 PYTHON="${PYTHON:-python}"
@@ -31,16 +32,16 @@ run() {   # run one pipeline notebook in place (90_* analysis notebooks are not 
 }
 if [ -z "$MODELS_ZIP" ]; then
     run 01_bm25.ipynb
-    run 02_dense.ipynb                                # fine-tunes E5 v1 (intfloat/e5-base), round 1: hard negatives
+    run 02_dense.ipynb                                # fine-tunes E5 (intfloat/e5-base), round 1: hard negatives
                                                       # from the zero-shot E5
     run 02_dense.ipynb "NEG_FROM=dense-e5basev1-ft FT_PASSES=3"   # round 2, the retriever of every later step: E5
-                                                      # retrained with hard negatives from round 1's rankings, 3 passes
+                                                      # retrained with hard negatives from round 1's rankings, 3 epochs
     run 03_rerank.ipynb                               # cross-encoder 1: 6-layer MiniLM
     run 03_rerank.ipynb "CE_MODEL=cross-encoder/ms-marco-MiniLM-L12-v2 CE_QUERY_WORDS=260"   # cross-encoder 2: 12-layer, reviews capped
-    run 04_crossfit.ipynb                             # 5-fold cross-fitted stack: honest scores for training queries (~100 min per fold)
+    run 04_crossfit.ipynb                             # 5-fold out-of-fold scoring of the training queries (~105 min per fold)
 fi
-run 05_final.ipynb "STAGE1=1"                         # learned combination (stage 2); also saves its scores for stage 3
-run 06_long_context.ipynb                             # long-context cross-encoder on the top 30 -> final submission
+run 05_final.ipynb "STAGE1=1"                         # learning to rank (stage 2); also saves its scores for stage 3
+run 06_long_context.ipynb                             # stage 3: long-context cross-encoder on the top 30 -> final submission
 cd ..
 
 echo "final submission: $FINAL"

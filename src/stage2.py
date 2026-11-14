@@ -1,16 +1,20 @@
-"""Stage 2: a long-context cross-encoder re-reads the top of the learned combination's ranking.
+"""Stage 3: a long-context cross-encoder re-reads the top of the learning-to-rank (stage 2) ranking.
 
-Stage 1 is everything before it: BM25, the fine-tuned e5, two small cross-encoders and LightGBM (05_final). Its
+Stage 2 is everything before it: BM25, the fine-tuned E5, two small cross-encoders and LightGBM (05_final). Its
 cross-encoders read at most 512 tokens, so the five joined reviews are cut to the first two or three. Here a
-ModernBERT cross-encoder reads the reviews and the product at up to 1,536 tokens, but only for stage 1's first
-`top_n` candidates (30 of 100), which keeps scoring affordable. The final order blends the two inside that top_n:
-(1 - w) z(stage 1) + w z(stage 2), with w chosen on dev; the candidates below keep stage 1's order.
+ModernBERT cross-encoder reads the reviews and the product at up to 1,536 tokens, but only for stage 2's first
+`top_n` candidates (30 of 100), which keeps scoring affordable. The final order interpolates the two scores inside
+that top_n: (1 - w) z(stage 2) + w z(stage 3), with w chosen on dev; the candidates below keep stage 2's order.
 
-Honest scores: w is chosen on dev, so stage 1's scores there must come from a model that never saw dev. For this,
-05_final (STAGE1) trains the LightGBM on the cross-fitted training queries only. For the training queries themselves,
-whose stage-1 top_n supply this model's hard negatives, each cross-fit fold is scored by a LightGBM trained on the
+Unbiased tuning scores: w is chosen on dev, so stage 2's scores there must come from a model that never saw dev. For
+this, 05_final (STAGE1) trains the LightGBM on the out-of-fold training queries only. For the training queries
+themselves, whose stage-2 top_n supply this model's hard negatives, each fold is scored by a LightGBM trained on the
 other folds (`crossfit_scores`). The cross-encoder here is trained on the training queries and scores only dev,
-validation and test, so it needs no cross-fitting of its own.
+validation and test, so it needs no out-of-fold scoring of its own.
+
+Names: this module, the `STAGE1` option, the `outputs/stage1/` files, `s1`/`s2` and metric keys such as
+`stage2_alone_val_recall@10` predate the three-stage numbering. In them, "stage 1" is the stage-2 ranking and
+"stage 2" the long-context model; they are kept because saved results and the release use them.
 """
 
 import json
@@ -32,7 +36,7 @@ from src.ltr import train as train_ltr
 from src.rerank import _zscore, autocast_ctx, pointwise_dataset
 
 
-# ---- stage 1: honest scores and their files ----
+# ---- stage 2: out-of-fold scores and their files ----
 
 def crossfit_scores(X: np.ndarray, y: np.ndarray, fold_sizes: list[int], k: int, params: dict, rounds: int,
                     names: list[str] | None = None) -> torch.Tensor:
@@ -58,7 +62,7 @@ def save_stage1(path: Path, queries: list[dict], cands: list[list[str]], scores:
 
 
 def load_stage1(path: Path, n: int) -> dict:
-    """Stage 1's ranking from `save_stage1`: `query_ids`, `ranked` (every candidate, best first), `top` (the first
+    """Stage 2's ranking from `save_stage1`: `query_ids`, `ranked` (every candidate, best first), `top` (the first
     n) and `top_scores` (num_queries, n)."""
     d = torch.load(path)
     order = d["scores"].argsort(dim=1, descending=True, stable=True)
@@ -67,7 +71,7 @@ def load_stage1(path: Path, n: int) -> dict:
             "top_scores": d["scores"].gather(1, order)[:, :n]}
 
 
-# ---- ranking metrics and the blend ----
+# ---- ranking metrics and the score interpolation ----
 
 def rank_report(ranked: list[list[str]], gold: list[str], ks: tuple[int, ...] = (1, 10)) -> dict:
     """Recall@k for each k, and nDCG@10 (one correct product per query: 1 / log2(1 + rank) inside the top 10)."""
@@ -78,7 +82,7 @@ def rank_report(ranked: list[list[str]], gold: list[str], ks: tuple[int, ...] = 
 
 
 def blend(top: list[list[str]], s1: torch.Tensor, s2: torch.Tensor, w: float) -> list[list[str]]:
-    """The top_n candidates re-ordered by (1 - w) z(stage 1) + w z(stage 2); w = 0 keeps stage 1's order."""
+    """The top_n candidates re-ordered by (1 - w) z(stage 2) + w z(stage 3); w = 0 keeps stage 2's order."""
     fused = (1 - w) * _zscore(s1) + w * _zscore(s2)
     order = fused.argsort(dim=1, descending=True, stable=True).tolist()
     return [[c[j] for j in row] for c, row in zip(top, order)]
@@ -86,7 +90,7 @@ def blend(top: list[list[str]], s1: torch.Tensor, s2: torch.Tensor, w: float) ->
 
 def choose_weight(top: list[list[str]], s1: torch.Tensor, s2: torch.Tensor, gold: list[str],
                   grid: list[float]) -> tuple[float, dict]:
-    """The blend weight with the best Recall@10 (ties: nDCG@10, then the smaller weight); also every weight's
+    """The interpolation weight with the best Recall@10 (ties: nDCG@10, then the smaller weight); also every weight's
     Recall@10, so the curve can be inspected."""
     curve = {w: rank_report(blend(top, s1, s2, w), gold) for w in grid}
     best = max(grid, key=lambda w: (curve[w]["recall@10"], curve[w]["ndcg@10"], -w))
@@ -170,8 +174,8 @@ def train_long_ce(base: str, train_q: list[dict], dev_q: list[dict], train_top: 
                   max_len: int = 1536, num_neg: int = 7, passes: int = 2, lr: float = 3e-5, batch: int = 4,
                   accumulate: int = 4, patience: int = 4, progress: Path | None = None, smoke: bool = False) -> dict:
     """Fine-tune `base` as a cross-encoder on (reviews, product) pairs: per training query the correct product and
-    `num_neg` wrong ones drawn from stage 1's top_n (`train_top`), a fresh draw in each of the `passes`. Binary
-    cross-entropy as for the small cross-encoders; the best checkpoint by dev re-ranking nDCG@10 (stage 1's top_n
+    `num_neg` wrong ones drawn from stage 2's top_n (`train_top`), a fresh draw in each of the `passes`. Binary
+    cross-entropy as for the small cross-encoders; the best checkpoint by dev re-ranking nDCG@10 (stage 2's top_n
     of `dev_q`, checked 10 times; training stops after `patience` checks without a new best) is saved to out_dir/final (not in a smoke run: one step, nothing saved).
 
     Small batches (`batch` rows, gradients accumulated over `accumulate` of them) keep 1,536-token pairs inside

@@ -4,7 +4,7 @@
     python -m src.release unpack <zip>       # run.sh does this when MODELS_ZIP is set
     python -m src.release compare <csv>      # a reproduced submission vs the one packed with the models
 
-The zip holds the fine-tuned E5 v1 retriever, both fine-tuned cross-encoders, the long-context cross-encoder of stage
+The zip holds the fine-tuned E5 retriever, both fine-tuned cross-encoders, the long-context cross-encoder of stage
 3, 04_crossfit's out-of-fold scores, the final submission they produced (as a reference) and a manifest with a SHA-256
 per file. With it, run.sh runs only 05_final and 06_long_context (retrieval, scoring, LightGBM training and ranking)
 instead of retraining every model.
@@ -26,7 +26,7 @@ ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "outputs"
 DEFAULT_ZIP = OUT / "release" / "data304_models.zip"
 REFERENCE = OUT / "release" / "reference_final.csv"  # where unpack puts the packed submission
-RETRIEVER = "dense-e5basev1-ft-r2-p3"  # 05_final's default RETRIEVER_RUN (the round-2 E5 v1)
+RETRIEVER = "dense-e5basev1-ft-r2-p3"  # 05_final's default RETRIEVER_RUN (the round-2 E5)
 STAGE3 = "s3-modernbert-msmarco-top30"  # 06_long_context's default RUN (the long-context cross-encoder)
 MODELS = (RETRIEVER, f"rerank-minilm-pointwise-{RETRIEVER}", f"rerank-minilm12-pointwise-q260-{RETRIEVER}",
           STAGE3)  # retriever, CE, CE2, stage-3 CE

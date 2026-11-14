@@ -2,7 +2,7 @@
 
 Usage (from the project root, in the `ml` env):
     python -m src.bm25_baseline                      # validation Recall@10 / @100 only (GPU if available)
-    python -m src.bm25_baseline --submit --student-id 2026XXXXXX
+    python -m src.bm25_baseline --submit --student-id 2024320084
     python -m src.bm25_baseline --device cpu         # force the CPU (bm25s) scorer
 
 Prints aggregates only (scores, counts, timings), never dataset text.
