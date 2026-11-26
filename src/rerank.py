@@ -68,6 +68,24 @@ def listwise_dataset(queries: list[dict], cands: list[list[str]], doc_text: dict
     return Dataset.from_dict(rows)
 
 
+def contrastive_dataset(queries: list[dict], cands: list[list[str]], doc_text: dict[str, str], pool: int,
+                        num_neg: int, seed: int, max_words: int | None = None) -> Dataset:
+    """(query, correct product, `num_neg` wrong products) rows for one softmax over each query's own candidates
+    (localized contrastive estimation): columns anchor, positive, negative_1 ... negative_<num_neg>. The wrong
+    products are drawn as in `pointwise_dataset` (same seed, same products)."""
+    rng = random.Random(seed)
+    rows = {"anchor": [], "positive": [], **{f"negative_{j + 1}": [] for j in range(num_neg)}}
+    for q, c in zip(queries, cands):
+        negatives = hard_negatives(c, q["item_id"], pool, num_neg, rng)
+        if len(negatives) < num_neg:  # fewer wrong products than asked: cannot happen with a pool of 30 and 7 negatives
+            continue
+        rows["anchor"].append(ce_query_text(q, max_words))
+        rows["positive"].append(doc_text[q["item_id"]])
+        for j, iid in enumerate(negatives):
+            rows[f"negative_{j + 1}"].append(doc_text[iid])
+    return Dataset.from_dict(rows)
+
+
 def reranking_evaluator(queries: list[dict], cands: list[list[str]], doc_text: dict[str, str], k: int,
                         name: str, batch_size: int, max_words: int | None = None) -> CrossEncoderRerankingEvaluator:
     """Re-rank each query's retrieved top-k; a positive the retriever missed counts as not found."""

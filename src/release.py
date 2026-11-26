@@ -3,6 +3,7 @@
     python -m src.release pack               # after a full run.sh: zip what 05_final and 06 need -> upload the zip
     python -m src.release unpack <zip>       # run.sh does this when MODELS_ZIP is set
     python -m src.release compare <csv>      # a reproduced submission vs the one packed with the models
+    python -m src.release kit                # inputs for stage-3 experiments on AWS -> unpack them there
 
 The zip holds the fine-tuned E5 retriever, both fine-tuned cross-encoders, the long-context cross-encoder of stage
 3, 04_crossfit's out-of-fold scores, the final submission they produced (as a reference) and a manifest with a SHA-256
@@ -71,6 +72,12 @@ def pack(zip_path: Path, submission: Path, allow_partial: bool) -> None:
     manifest = {"created": datetime.now().isoformat(timespec="seconds"), "folds": len(folds),
                 "submission": submission.relative_to(ROOT).as_posix(), "metrics": metrics,
                 "files": {name: {"bytes": p.stat().st_size, "sha256": sha256(p)} for name, p in entries.items()}}
+    _write_zip(zip_path, entries, manifest)
+    print(f"packed {len(entries)} files ({len(folds)} of {N_FOLDS} folds) into {zip_path} "
+          f"({zip_path.stat().st_size / 2**20:.0f} MB)\nSHA-256 {sha256(zip_path)}")
+
+
+def _write_zip(zip_path: Path, entries: dict[str, Path], manifest: dict) -> None:
     zip_path.parent.mkdir(parents=True, exist_ok=True)
     tmp = zip_path.with_name(zip_path.name + ".part")
     with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED, compresslevel=1) as z:
@@ -78,8 +85,23 @@ def pack(zip_path: Path, submission: Path, allow_partial: bool) -> None:
         for name, p in entries.items():
             z.write(p, name)
     tmp.replace(zip_path)
-    print(f"packed {len(entries)} files ({len(folds)} of {N_FOLDS} folds) into {zip_path} "
-          f"({zip_path.stat().st_size / 2**20:.0f} MB)\nSHA-256 {sha256(zip_path)}")
+
+
+def kit(zip_path: Path, stage1_run: str, stage3_runs: list[str]) -> None:
+    """Inputs for stage-3 experiments on another machine (AWS): stage 2's saved scores and, for each stage-3 run, its
+    trained model and cached scores. Same manifest as `pack`, so `unpack` extracts it and checks every file. Stage-3
+    caches are stamped with the model's SHA-256, so they stay valid after the copy."""
+    dirs = [OUT / "stage1" / stage1_run] + [d for r in stage3_runs
+                                            for d in (OUT / "models" / r / "final", OUT / "rerank_scores" / r)]
+    missing = [d.relative_to(ROOT).as_posix() for d in dirs if not d.is_dir()]
+    if missing:
+        sys.exit(f"missing {missing}: run 05_final (STAGE1=1) and 06_long_context first")
+    entries = {p.relative_to(ROOT).as_posix(): p for d in dirs for p in sorted(d.rglob("*")) if p.is_file()}
+    manifest = {"created": datetime.now().isoformat(timespec="seconds"), "folds": 0, "kit": True,
+                "files": {name: {"bytes": p.stat().st_size, "sha256": sha256(p)} for name, p in entries.items()}}
+    _write_zip(zip_path, entries, manifest)
+    print(f"packed {len(entries)} files into {zip_path} ({zip_path.stat().st_size / 2**20:.0f} MB)\n"
+          f"SHA-256 {sha256(zip_path)}")
 
 
 def unpack(zip_path: Path) -> None:
@@ -142,11 +164,19 @@ def main() -> None:
     c = sub.add_parser("compare", help="compare a submission with the packed reference")
     c.add_argument("submission", type=Path)
     c.add_argument("--reference", type=Path, default=REFERENCE)
+    k = sub.add_parser("kit", help="zip stage 2's scores and stage-3 models and caches for experiments on AWS")
+    k.add_argument("--out", type=Path, default=OUT / "release" / "aws_inputs.zip")
+    k.add_argument("--stage1-run", default="final-ltr", help="05_final run saved with STAGE1=1")
+    k.add_argument("--stage3-run", action="append", default=None,
+                   help=f"stage-3 model to include, with its cached scores (repeatable; default {STAGE3}; 'none' for none)")
     args = parser.parse_args()
     if args.cmd == "pack":
         pack(args.out, args.submission or default_submission(), args.allow_partial_folds)
     elif args.cmd == "unpack":
         unpack(args.zip)
+    elif args.cmd == "kit":
+        runs = [r for r in (args.stage3_run or [STAGE3]) if r != "none"]
+        kit(args.out, args.stage1_run, runs)
     else:
         compare(args.submission, args.reference)
 

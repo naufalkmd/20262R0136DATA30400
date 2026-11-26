@@ -12,6 +12,10 @@ themselves, whose stage-2 top_n supply this model's hard negatives, each fold is
 other folds (`crossfit_scores`). The cross-encoder here is trained on the training queries and scores only dev,
 validation and test, so it needs no out-of-fold scoring of its own.
 
+Variants (06_long_context's settings): the model can score more candidates than it drew its training negatives from
+(`cached_stage3_scores` then reuses the cached scores of the first ones), and it can be trained with localized
+contrastive estimation (one softmax over each query's correct and wrong products) instead of binary cross-entropy.
+
 Names: this module, the `STAGE1` option, the `outputs/stage1/` files, `s1`/`s2` and metric keys such as
 `stage2_alone_val_recall@10` predate the three-stage numbering. In them, "stage 1" is the stage-2 ranking and
 "stage 2" the long-context model; they are kept because saved results and the release use them.
@@ -29,11 +33,12 @@ from datasets import concatenate_datasets
 from sentence_transformers import CrossEncoder
 from sentence_transformers.base.sampler import DefaultBatchSampler
 from sentence_transformers.cross_encoder.evaluation import CrossEncoderRerankingEvaluator
+from sentence_transformers.cross_encoder.losses import CachedMultipleNegativesRankingLoss, MultipleNegativesRankingLoss
 from transformers import TrainerCallback
 
 from src.data import query_text
 from src.ltr import train as train_ltr
-from src.rerank import _zscore, autocast_ctx, pointwise_dataset
+from src.rerank import _zscore, autocast_ctx, ce_scores, contrastive_dataset, pointwise_dataset
 
 
 # ---- stage 2: out-of-fold scores and their files ----
@@ -69,6 +74,35 @@ def load_stage1(path: Path, n: int) -> dict:
     ranked = [[c[j] for j in row] for c, row in zip(d["cands"], order.tolist())]
     return {"query_ids": d["query_ids"], "ranked": ranked, "top": [r[:n] for r in ranked],
             "top_scores": d["scores"].gather(1, order)[:, :n]}
+
+
+# ---- stage 3: cached scores ----
+
+def cached_stage3_scores(path: Path, prefix_path: Path | None, load_model, stamp: str, queries: list[dict],
+                         cands: list[list[str]], doc_text: dict[str, str], k: int, batch_size: int) -> torch.Tensor:
+    """Stage-3 scores of each query's first k candidates, (num_queries, k), cached in `path` with the candidates and
+    the model `stamp` they belong to (as `src.rerank.cached_ce_scores`; `load_model()` is called only if scoring is
+    needed). If `path` does not hold them but `prefix_path` holds this model's scores of the same queries' first m < k
+    candidates (a top-30 run, say), only candidates m+1..k are scored and appended to those."""
+    items = [c[:k] for c in cands]
+    if path.exists():
+        cache = torch.load(path)
+        if cache["items"] == items and cache.get("ce") == stamp and not cache.get("per_review", False):
+            return cache["scores"]
+        print(f"{path.name}: candidates or model changed, re-scoring")
+    known, m = None, 0
+    if prefix_path is not None and prefix_path.exists():
+        cache = torch.load(prefix_path)
+        n = cache["scores"].shape[1]
+        if (cache.get("ce") == stamp and not cache.get("per_review", False) and n < k
+                and cache["items"] == [c[:n] for c in cands]):
+            known, m = cache["scores"], n
+            print(f"{path.name}: {m} scores per query reused from {prefix_path.name}, scoring {k - m} more")
+    rest = ce_scores(load_model(), queries, [c[m:k] for c in cands], doc_text, k - m, batch_size)
+    scores = rest if known is None else torch.cat([known, rest], dim=1)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    torch.save({"items": items, "scores": scores, "ce": stamp, "per_review": False}, path)
+    return scores
 
 
 # ---- ranking metrics and the score interpolation ----
@@ -169,28 +203,88 @@ def pair_lengths(tokenizer, dataset, max_len: int) -> list[int]:
     return [min(q[a] + t[b] + 3, max_len) for a, b in zip(dataset["query"], dataset["text"])]
 
 
+def group_lengths(tokenizer, dataset, max_len: int) -> tuple[list[int], list[int]]:
+    """For rows of (query, correct product, wrong products) (`src.rerank.contrastive_dataset`): each row's longest
+    pair, the batch sampler's sort key, and every pair's token count, capped at max_len. Each distinct text is
+    tokenised once."""
+    def counts(texts):
+        distinct = sorted(set(texts))
+        n = [len(x) for x in tokenizer(distinct, add_special_tokens=False, verbose=False)["input_ids"]]
+        return dict(zip(distinct, n))
+    columns = [c for c in dataset.column_names if c != "anchor"]
+    texts = [list(dataset[c]) for c in columns]
+    q, t = counts(dataset["anchor"]), counts([x for col in texts for x in col])
+    longest, pairs = [], []
+    for i, a in enumerate(dataset["anchor"]):
+        row = [min(q[a] + t[col[i]] + 3, max_len) for col in texts]
+        longest.append(max(row))
+        pairs += row
+    return longest, pairs
+
+
+class _OwnNegativesOnly:
+    """For the two losses below: each query's softmax covers only its own correct and wrong products, not the other
+    queries' products in the batch, and works on the raw scores (no sigmoid, scale 1)."""
+
+    def __init__(self, model, **kwargs):
+        super().__init__(model, num_negatives=None, scale=1.0, activation_fn=None, **kwargs)
+
+    def get_in_batch_negatives(self, anchors, candidates):
+        return iter(())
+
+    def get_config_dict(self):
+        return {**super().get_config_dict(), "num_negatives": 0}
+
+
+class LocalizedContrastiveLoss(_OwnNegativesOnly, MultipleNegativesRankingLoss):
+    """Localized contrastive estimation (LCE; Gao, Dai and Callan, ECIR 2021): softmax cross-entropy over a query's
+    correct product and its hard negatives from the retriever (dataset columns anchor, positive, negative_1, ...)."""
+
+
+class CachedLocalizedContrastiveLoss(_OwnNegativesOnly, CachedMultipleNegativesRankingLoss):
+    """The same loss with gradient caching: pairs are run `mini_batch_size` at a time, so a query's eight long pairs
+    fit in 12 GB, at the cost of one extra forward pass."""
+
+
 def train_long_ce(base: str, train_q: list[dict], dev_q: list[dict], train_top: list[list[str]],
                   dev_top: list[list[str]], doc_text: dict[str, str], out_dir: Path, run_name: str, *,
                   max_len: int = 1536, num_neg: int = 7, passes: int = 2, lr: float = 3e-5, batch: int = 4,
-                  accumulate: int = 4, patience: int = 4, progress: Path | None = None, smoke: bool = False) -> dict:
+                  accumulate: int = 4, patience: int = 4, loss: str = "bce", cached: bool = False,
+                  mini_batch: int = 4, grad_ckpt: bool = False, progress: Path | None = None,
+                  smoke: bool = False) -> dict:
     """Fine-tune `base` as a cross-encoder on (reviews, product) pairs: per training query the correct product and
-    `num_neg` wrong ones drawn from stage 2's top_n (`train_top`), a fresh draw in each of the `passes`. Binary
-    cross-entropy as for the small cross-encoders; the best checkpoint by dev re-ranking nDCG@10 (stage 2's top_n
-    of `dev_q`, checked 10 times; training stops after `patience` checks without a new best) is saved to out_dir/final (not in a smoke run: one step, nothing saved).
+    `num_neg` wrong ones drawn from stage 2's top_n (`train_top`), a fresh draw in each of the `passes`. The best
+    checkpoint by dev re-ranking nDCG@10 (stage 2's top_n of `dev_q`, checked 10 times; training stops after
+    `patience` checks without a new best) is saved to out_dir/final (not in a smoke run: one step, nothing saved).
 
-    Small batches (`batch` rows, gradients accumulated over `accumulate` of them) keep 1,536-token pairs inside
-    12 GB. An interrupted run resumes from its last checkpoint in out_dir. Returns the dev metric before and
-    after, the minutes of this session and the share of training pairs longer than max_len."""
+    `loss`:
+    - 'bce': binary cross-entropy on each pair, as for the small cross-encoders. `batch` counts pairs.
+    - 'lce': localized contrastive estimation, one softmax over each query's correct product and its `num_neg` wrong
+      ones on raw scores (`LocalizedContrastiveLoss`). `batch` counts queries of num_neg + 1 pairs; `cached` runs
+      `mini_batch` pairs at a time (for 12 GB). The model keeps raw scores (no sigmoid) when it scores later.
+
+    Small batches (gradients accumulated over `accumulate` of them) keep 1,536-token pairs in GPU memory, and
+    `grad_ckpt` (gradient checkpointing) saves more for larger models. An interrupted run resumes from its last
+    checkpoint in out_dir. Returns the dev metric before and after, the minutes of this session, the training rows
+    and the share of training pairs longer than max_len."""
     from sentence_transformers import CrossEncoderTrainer, CrossEncoderTrainingArguments
     from sentence_transformers.cross_encoder.losses import BinaryCrossEntropyLoss
     from transformers import EarlyStoppingCallback
 
+    assert loss in ("bce", "lce"), f"unknown loss {loss!r}"
     pool = len(train_top[0])
-    train_ds = concatenate_datasets([pointwise_dataset(train_q, train_top, doc_text, pool, num_neg, seed=42 + p)
+    build = pointwise_dataset if loss == "bce" else contrastive_dataset
+    train_ds = concatenate_datasets([build(train_q, train_top, doc_text, pool, num_neg, seed=42 + p)
                                      for p in range(passes)])
-    model = CrossEncoder(base, num_labels=1, max_length=max_len)
-    lengths = pair_lengths(model.tokenizer, train_ds, max_len)
-    loss_fn = BinaryCrossEntropyLoss(model, pos_weight=torch.tensor(float(num_neg)))
+    if loss == "bce":
+        model = CrossEncoder(base, num_labels=1, max_length=max_len)
+        lengths = all_pairs = pair_lengths(model.tokenizer, train_ds, max_len)
+        loss_fn = BinaryCrossEntropyLoss(model, pos_weight=torch.tensor(float(num_neg)))
+    else:
+        model = CrossEncoder(base, num_labels=1, max_length=max_len, activation_fn=torch.nn.Identity())
+        lengths, all_pairs = group_lengths(model.tokenizer, train_ds, max_len)
+        loss_fn = (CachedLocalizedContrastiveLoss(model, mini_batch_size=mini_batch) if cached
+                   else LocalizedContrastiveLoss(model))
     samples = [{"query": query_text(q), "positive": [doc_text[q["item_id"]]], "documents": [doc_text[i] for i in c]}
                for q, c in zip(dev_q, dev_top)]   # a correct product outside the top_n counts as not found
     evaluator = AutocastRerankingEvaluator(samples=samples, batch_size=32, name="dev-rerank", always_rerank_positives=False,
@@ -201,6 +295,7 @@ def train_long_ce(base: str, train_q: list[dict], dev_q: list[dict], train_top: 
         per_device_train_batch_size=batch, gradient_accumulation_steps=accumulate, per_device_eval_batch_size=32,
         learning_rate=lr, weight_decay=0.01, warmup_steps=0.1, lr_scheduler_type="linear",
         bf16=torch.cuda.is_available(), batch_sampler=partial(LengthGroupedBatchSampler, lengths=lengths),
+        gradient_checkpointing=grad_ckpt,
         eval_strategy="steps", eval_steps=0.1, save_strategy="steps", save_steps=0.1, save_total_limit=2,
         logging_steps=0.01, logging_first_step=True, load_best_model_at_end=True,
         metric_for_best_model=f"eval_{evaluator.primary_metric}", greater_is_better=True, report_to="none",
@@ -219,5 +314,5 @@ def train_long_ce(base: str, train_q: list[dict], dev_q: list[dict], train_top: 
     torch.cuda.empty_cache()
     return {"metric": evaluator.primary_metric, "before": before, "after": after, "minutes": minutes,
             "resumed": resume, "train_rows": len(train_ds),
-            "pairs_over_max_len": sum(n >= max_len for n in lengths) / len(lengths),
-            "mean_pair_tokens": sum(lengths) / len(lengths)}
+            "pairs_over_max_len": sum(n >= max_len for n in all_pairs) / len(all_pairs),
+            "mean_pair_tokens": sum(all_pairs) / len(all_pairs)}
