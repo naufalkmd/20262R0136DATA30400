@@ -26,7 +26,7 @@ From the repository root, with the data in `data/raw/` and the environment activ
 
 ### Fast: with the trained models (about FAST_TIME on one RTX 5070)
 
-1. Download `data304_models.zip` (about 1.1 GB) from **[Google Drive](https://drive.google.com/file/d/1yooifz0xCqgP4ItdfZrplQNti8bZDpBy/view?usp=sharing)**. SHA-256: `0c3af6d087b0e13207bd6021f04d3f27b28de57a1d55879e22d199cf72649e46`.
+1. Download `data304_models.zip` (about 1.1 GB) from **[Google Drive](https://drive.google.com/file/d/1kwnoMQRu24Lf20HP_rSg0G8jlTxPDpPr/view?usp=sharing)**. SHA-256: `3ba67b7a19770369ab2bd5cdb6a6a5603cd77c0971e1747257db20bf81b97a08`.
 2. Run:
 
    ```bash
