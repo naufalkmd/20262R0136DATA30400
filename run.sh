@@ -12,7 +12,7 @@ PYTHON="${PYTHON:-python}"
 MODELS_ZIP="${MODELS_ZIP:-}"
 export SUBMIT=1
 export STUDENT_ID="${STUDENT_ID:-2024320084}"
-FINAL="outputs/submissions/s3-modernbert-msmarco-top30/${STUDENT_ID}_final.csv"   # written by 06_long_context
+FINAL="outputs/submissions/s3-modernbert-msmarco-top30-lce/${STUDENT_ID}_final.csv"   # written by 06_long_context
 
 if ! "$PYTHON" -c "import nbconvert, torch, bm25s, sentence_transformers" 2>/dev/null; then
     echo "ERROR: '$PYTHON' is missing nbconvert/torch/bm25s/sentence-transformers. Activate the project environment" >&2
@@ -41,7 +41,7 @@ if [ -z "$MODELS_ZIP" ]; then
     run 04_crossfit.ipynb                             # 5-fold out-of-fold scoring of the training queries (~105 min per fold)
 fi
 run 05_final.ipynb "STAGE1=1"                         # learning to rank (stage 2); also saves its scores for stage 3
-run 06_long_context.ipynb                             # stage 3: long-context cross-encoder on the top 30 -> final submission
+run 06_long_context.ipynb                             # stage 3: long-context cross-encoder (LCE loss) on the top 30 -> final submission
 cd ..
 
 echo "final submission: $FINAL"

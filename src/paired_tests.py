@@ -20,7 +20,8 @@ OUT = ROOT / "outputs" / "metrics" / "paired_tests.json"
 R = "dense-e5basev1-ft-r2-p3"
 CE = f"rerank-minilm-pointwise-{R}"
 CE_ZS = f"{CE}-from-rerank-minilm-pointwise-dense-e5basev1"
-S3 = "s3-modernbert-msmarco-top30"
+S3 = "s3-modernbert-msmarco-top30-lce"  # final stage 3 (LCE loss)
+S3_BCE = "s3-modernbert-msmarco-top30"  # the first stage 3 (binary cross-entropy)
 
 # (label, run, previous run) - Table 2, one component per row
 CUMULATIVE = [("bm25", "bm25", None), ("zero-shot", "dense-e5basev1", "bm25"),
@@ -38,7 +39,11 @@ ABLATIONS = [("three epochs vs one", "dense-e5basev1-ft", "dense-e5basev1-ft-p3"
              ("second cross-encoder", "exp-ltr-v1-dev-noce2", "exp-ltr-v1-dev"),
              ("out-of-fold queries", "exp-ltr-v1-dev", "final-ltr"),
              ("long-context stage", f"{S3}-stage1", S3),
-             ("long-context model alone", f"{S3}-stage1", f"{S3}-alone")]
+             ("long-context model alone", f"{S3}-stage1", f"{S3}-alone"),
+             ("LCE vs binary cross-entropy (stage 3)", S3_BCE, S3),
+             ("LCE vs binary cross-entropy (stage-3 model alone)", f"{S3_BCE}-alone", f"{S3}-alone"),
+             ("top 50 vs top 30 (BCE model)", S3_BCE, f"{S3_BCE}-score50"),
+             ("top 50 vs top 30 (LCE model)", S3, f"{S3}-score50")]
 
 
 def hits(run: str, k: int) -> np.ndarray:

@@ -28,7 +28,7 @@ OUT = ROOT / "outputs"
 DEFAULT_ZIP = OUT / "release" / "data304_models.zip"
 REFERENCE = OUT / "release" / "reference_final.csv"  # where unpack puts the packed submission
 RETRIEVER = "dense-e5basev1-ft-r2-p3"  # 05_final's default RETRIEVER_RUN (the round-2 E5)
-STAGE3 = "s3-modernbert-msmarco-top30"  # 06_long_context's default RUN (the long-context cross-encoder)
+STAGE3 = "s3-modernbert-msmarco-top30-lce"  # 06_long_context's default RUN (the long-context cross-encoder, LCE loss)
 MODELS = (RETRIEVER, f"rerank-minilm-pointwise-{RETRIEVER}", f"rerank-minilm12-pointwise-q260-{RETRIEVER}",
           STAGE3)  # retriever, CE, CE2, stage-3 CE
 OOF_DIR = OUT / "oof" / RETRIEVER  # 04_crossfit's folds for that retriever

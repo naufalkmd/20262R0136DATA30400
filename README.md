@@ -22,7 +22,7 @@ Download the provided dataset and place these files in `data/raw/`:
 
 ## Reproducing the final submission
 
-From the repository root, with the data in `data/raw/` and the environment active (or `PYTHON=/path/to/python` added to the command). Both ways write the final submission to `outputs/submissions/s3-modernbert-msmarco-top30/2024320084_final.csv` (files are named after the student ID; set `STUDENT_ID` to use another).
+From the repository root, with the data in `data/raw/` and the environment active (or `PYTHON=/path/to/python` added to the command). Both ways write the final submission to `outputs/submissions/s3-modernbert-msmarco-top30-lce/2024320084_final.csv` (files are named after the student ID; set `STUDENT_ID` to use another).
 
 ### Fast: with the trained models (about FAST_TIME on one RTX 5070)
 
@@ -50,7 +50,7 @@ bash run.sh
 | `03_rerank`       | cross-encoder re-ranker, run twice by `run.sh` (6-layer and 12-layer MiniLM)                                                                                                                                 |
 | `04_crossfit`     | the E5 + cross-encoder stack retrained on 5 folds of the training queries, to score each fold out of fold                                                                                                      |
 | `05_final`        | LightGBM LambdaRank over all signals (stage 2); with `STAGE1=1` it also saves its scores for stage 3                                                                                                         |
-| `06_long_context` | ModernBERT cross-encoder (1,536 tokens) re-scores stage 2's top 30 → final submission                                                                                                                         |
+| `06_long_context` | ModernBERT cross-encoder (1,536 tokens, trained with localized contrastive estimation) re-scores stage 2's top 30 → final submission                                                                                                                         |
 
 `04_crossfit` dominates the run time (about 105 minutes per fold on one RTX 5070; a finished fold is skipped on a rerun), followed by `06_long_context` (about 4.75 hours). `run.sh` retrains every model, so a full run takes about 17 hours.
 
