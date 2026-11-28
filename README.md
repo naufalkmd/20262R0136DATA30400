@@ -24,7 +24,7 @@ Download the provided dataset and place these files in `data/raw/`:
 
 From the repository root, with the data in `data/raw/` and the environment active (or `PYTHON=/path/to/python` added to the command). Both ways write the final submission to `outputs/submissions/s3-modernbert-msmarco-top30-lce/2024320084_final.csv` (files are named after the student ID; set `STUDENT_ID` to use another).
 
-### Fast: with the trained models (about FAST_TIME on one RTX 5070)
+### Fast: with the trained models (about 5.3 h on one NVIDIA L4)
 
 1. Download `data304_models.zip` (about 1.1 GB) from **[Google Drive](https://drive.google.com/file/d/1kwnoMQRu24Lf20HP_rSg0G8jlTxPDpPr/view?usp=sharing)**. SHA-256: `3ba67b7a19770369ab2bd5cdb6a6a5603cd77c0971e1747257db20bf81b97a08`.
 2. Run:
