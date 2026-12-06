@@ -251,9 +251,11 @@ def train_long_ce(base: str, train_q: list[dict], dev_q: list[dict], train_top: 
                   max_len: int = 1536, num_neg: int = 7, passes: int = 2, lr: float = 3e-5, batch: int = 4,
                   accumulate: int = 4, patience: int = 4, loss: str = "bce", cached: bool = False,
                   mini_batch: int = 4, grad_ckpt: bool = False, progress: Path | None = None,
-                  smoke: bool = False) -> dict:
+                  smoke: bool = False, seed_offset: int = 0) -> dict:
     """Fine-tune `base` as a cross-encoder on (reviews, product) pairs: per training query the correct product and
-    `num_neg` wrong ones drawn from stage 2's top_n (`train_top`), a fresh draw in each of the `passes`. The best
+    `num_neg` wrong ones drawn from stage 2's top_n (`train_top`), a fresh draw in each of the `passes` (draw seeds
+    42 + seed_offset + pass: when `base` is a model already trained this way for N passes, seed_offset=N gives draws it
+    has not seen). The best
     checkpoint by dev re-ranking nDCG@10 (stage 2's top_n of `dev_q`, checked 10 times; training stops after
     `patience` checks without a new best) is saved to out_dir/final (not in a smoke run: one step, nothing saved).
 
@@ -274,7 +276,7 @@ def train_long_ce(base: str, train_q: list[dict], dev_q: list[dict], train_top: 
     assert loss in ("bce", "lce"), f"unknown loss {loss!r}"
     pool = len(train_top[0])
     build = pointwise_dataset if loss == "bce" else contrastive_dataset
-    train_ds = concatenate_datasets([build(train_q, train_top, doc_text, pool, num_neg, seed=42 + p)
+    train_ds = concatenate_datasets([build(train_q, train_top, doc_text, pool, num_neg, seed=42 + seed_offset + p)
                                      for p in range(passes)])
     if loss == "bce":
         model = CrossEncoder(base, num_labels=1, max_length=max_len)
