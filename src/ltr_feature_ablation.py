@@ -8,6 +8,8 @@ from cached candidates and scores (no model is run: a missing cache raises inste
 ranker with each feature group removed (same parameters and rounds as final-ltr), and reports
  - held-out Recall@10 (2,000 queries) and the paired gained/lost counts against the full feature set,
  - 5-fold CV Recall@10 over the 18,000 training queries (dev + out-of-fold), fixed rounds.
+
+load_signals() and build_matrices() are reused by other stage-2 feature experiments (src.gnn_category).
 """
 import json
 import sys
@@ -27,6 +29,7 @@ from src.bm25_baseline import build_index, candidate_scores
 from src.data import load_catalog, load_train, split_train_val
 from src.ltr import FEATURES, extra_names, features, labels, train
 
+
 def _no_compute(*a, **k):
     raise RuntimeError("cache missing: refusing to compute embeddings on the CPU")
 dense.encode = _no_compute  # every embedding below must come from its cache
@@ -42,13 +45,19 @@ R_CACHE = dense.EMB_DIR / RET / "len512"
 ZS_CACHE = dense.EMB_DIR / "intfloat__e5-base" / "len512"
 t0 = time.time()
 
+
 def ce_cache(run, split, cands=None):
     c = torch.load(OUT / "rerank_scores" / run / f"{split}_k{K}.pt")
     if cands is not None and c["items"] != [x[:K] for x in cands]:
         raise RuntimeError(f"{run}/{split}: cached candidates differ")
     return c
 
-try:
+
+def load_signals() -> dict:
+    """Cached candidates and signals for the dev, out-of-fold and held-out queries (no model is run).
+
+    Out-of-fold queries are in fold order: ctx["rows"][n] is the position in train_all[DEV_Q:] of the n-th one, and
+    ctx["oof_fold"][n] its fold."""
     catalog_list = load_catalog()
     catalog = {it["item_id"]: it for it in catalog_list}
     item_ids = [it["item_id"] for it in catalog_list]
@@ -80,6 +89,7 @@ try:
     train_q = train_all[DEV_Q:]
     by_id = {x["query_id"]: n for n, x in enumerate(train_q)}
     rows = torch.tensor([by_id[i] for r in parts for i in r["query_ids"]])
+    oof_fold = torch.tensor([f for f, r in enumerate(parts) for _ in r["query_ids"]])
     oq = [train_q[n] for n in rows.tolist()]
     oc = [cand for r in parts for cand in r["cands"]]
     joined = lambda name: torch.cat([r[name] for r in parts])
@@ -87,13 +97,44 @@ try:
     zq = torch.load(ZS_CACHE / "train_join.pt")[rows]
     extra["oof"] = {"e5_zeroshot": dense.candidate_similarity(zq, zs_doc, oc, item_pos, K, "cpu"),
                     **{n: joined(n) for n in ("review_max", "review_mean", "review_min", "ce2")}}
+    return {"catalog": catalog, "item_ids": item_ids, "item_pos": item_pos, "train_all": train_all, "val": val,
+            "rows": rows, "oof_fold": oof_fold, "signals": signals, "extra": extra}
 
+
+def build_matrices(ctx: dict, check_names: bool = True) -> tuple[list[str], dict, dict]:
+    """Feature matrices and labels per split; the signals in ctx["extra"] become extra columns (raw and z)."""
+    signals, extra, catalog = ctx["signals"], ctx["extra"], ctx["catalog"]
     names = FEATURES + extra_names(extra["dev"])
-    assert names == NAMES, "feature order differs from final-ltr"
+    if check_names:
+        assert names == NAMES, "feature order differs from final-ltr"
     X = {s: features(q, c, catalog, ce, e5, bm, extra[s]) for s, (q, c, ce, e5, bm) in signals.items()}
     y = {s: labels(signals[s][0], signals[s][1], K) for s in signals}
     print(f"features built: " + ", ".join(f"{s} {X[s].shape}" for s in X) + f" ({time.time() - t0:.0f}s)", flush=True)
+    return names, X, y
 
+
+def hits_at10(model, Xs, ys, keep):
+    s = model.predict(Xs[:, keep]).reshape(-1, K)
+    top = np.argsort(-s, axis=1, kind="stable")[:, :10]
+    return np.take_along_axis(ys, top, axis=1).sum(axis=1)
+
+
+def cv_recall(X_fit, y_fit, keep, names_kept) -> float:
+    """5-fold CV Recall@10 over the fit queries (fixed rounds, fixed seed-42 query split)."""
+    n_fit = len(y_fit) // K
+    perm = np.random.RandomState(42).permutation(n_fit)
+    rowsf = lambda qs: (qs[:, None] * K + np.arange(K)).ravel()
+    cv_hits = 0
+    for f in range(5):
+        te = np.sort(perm[f::5]); tr = np.setdiff1d(np.arange(n_fit), te)
+        mf = train(X_fit[rowsf(tr)][:, keep], y_fit[rowsf(tr)], K, PARAMS, ROUNDS, names_kept)
+        cv_hits += hits_at10(mf, X_fit[rowsf(te)], y_fit[rowsf(te)].reshape(-1, K), keep).sum()
+    return float(cv_hits / n_fit)
+
+
+def main() -> None:
+    ctx = load_signals()
+    names, X, y = build_matrices(ctx)
     groups = {
         "all 30 features": [],
         "- BM25 (score, z, rank)": ["bm25", "bm25_z", "bm25_rank"],
@@ -109,14 +150,7 @@ try:
     n_fit = len(y_fit) // K
     yv = y["val"].reshape(-1, K)
 
-    def hits_at10(model, Xs, ys, keep):
-        s = model.predict(Xs[:, keep]).reshape(-1, K)
-        top = np.argsort(-s, axis=1, kind="stable")[:, :10]
-        return np.take_along_axis(ys, top, axis=1).sum(axis=1)
-
     res, base_hits = {}, None
-    perm = np.random.RandomState(42).permutation(n_fit)
-    rowsf = lambda qs: (qs[:, None] * K + np.arange(K)).ravel()
     for label, drop in groups.items():
         keep = [i for i, n in enumerate(names) if n not in drop]
         assert len(keep) == len(names) - len(drop), label
@@ -125,21 +159,21 @@ try:
         h = hits_at10(m, X["val"], yv, keep)
         if base_hits is None:
             base_hits = h
-        cv_hits = 0
-        for f in range(5):
-            te = np.sort(perm[f::5]); tr = np.setdiff1d(np.arange(n_fit), te)
-            mf = train(X_fit[rowsf(tr)][:, keep], y_fit[rowsf(tr)], K, PARAMS, ROUNDS, kn)
-            cv_hits += hits_at10(mf, X_fit[rowsf(te)], y_fit[rowsf(te)].reshape(-1, K), keep).sum()
         g, l = int(((h == 1) & (base_hits == 0)).sum()), int(((h == 0) & (base_hits == 1)).sum())
         res[label] = {"val_recall@10": float(h.mean()), "gained_vs_all": g, "lost_vs_all": l,
                       "mcnemar_p": float(binomtest(g, g + l, 0.5).pvalue) if g + l else 1.0,
-                      "cv18k_recall@10": float(cv_hits / n_fit)}
+                      "cv18k_recall@10": cv_recall(X_fit, y_fit, keep, kn)}
         r = res[label]
         print(f"{label:46s} held-out {r['val_recall@10']:.4f} (+{r['gained_vs_all']}/-{r['lost_vs_all']})"
               f" | CV over {n_fit} training queries {r['cv18k_recall@10']:.4f} ({time.time() - t0:.0f}s)", flush=True)
     save_metrics("ltr-feature-ablation", res, {"lgb_params": PARAMS, "rounds": ROUNDS, "trained_on": "1000 dev + 17000 out-of-fold queries",
                  "cv": "5 folds over the same 18000 queries, fixed rounds", "held_out": "2000 queries, exact McNemar vs all 30 features"})
-except Exception as e:
-    tb = traceback.extract_tb(e.__traceback__)[-1]
-    print(f"error {type(e).__name__} at {Path(tb.filename).name}:{tb.lineno}")
-    sys.exit(1)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as e:
+        tb = traceback.extract_tb(e.__traceback__)[-1]
+        print(f"error {type(e).__name__} at {Path(tb.filename).name}:{tb.lineno}")
+        sys.exit(1)
