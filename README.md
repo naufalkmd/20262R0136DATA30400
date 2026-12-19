@@ -58,13 +58,30 @@ Notebooks `01` to `05` take about 12 hours on one RTX 5070 (12 GB), most of it i
 
 ## Repository layout
 
-| Path                            | Contents                                                                                               |
-| ------------------------------- | ------------------------------------------------------------------------------------------------------ |
-| `notebooks/01_*.ipynb`, ...   | Pipeline stages, run in order by `run.sh`                                                            |
-| `notebooks/9*_*.ipynb`        | Analysis of saved runs (`91_case_study.ipynb`: one query's reviews and ranked products side by side) |
-| `src/`                        | Shared code imported by the notebooks; `src/release.py` packs and unpacks the trained models         |
-| `run.sh`, `environment.yml` | Reproduction script and conda environment                                                              |
-| `experiments/log.md`          | One line per run: method, settings, validation and Kaggle Recall@10                                    |
-| `docs/`                       | Local research notes and course material (not tracked)                                                 |
-| `data/raw/`                   | Provided dataset (not tracked, read-only)                                                              |
-| `outputs/`                    | Predictions, models and submission files (not tracked, regenerable)                                    |
+| Path | Contents |
+| --- | --- |
+| `run.sh`, `environment.yml`, `requirements.txt` | Reproduction script, conda environment and pinned packages |
+| `notebooks/01_bm25.ipynb` ... `06_long_context.ipynb` | Pipeline stages, run in order by `run.sh` (table above) |
+| `notebooks/00_aws_setup.ipynb` | Setup for the course's AWS SageMaker notebook (NVIDIA L4), where stage 3 was trained; not needed to reproduce |
+| `notebooks/91_case_study.ipynb` | One held-out query's reviews and ranked products side by side, for the report's case studies (run locally) |
+| `notebooks/92_ensemble.ipynb` | Ensemble of stage-3 models (tested, not used: the extra model gets weight 0) |
+| `src/` | Shared code imported by the notebooks, and the analysis scripts below |
+| `experiments/log.md` | One row per run: method, settings, held-out and Kaggle Recall@10, what we learned |
+| `data/raw/` | Provided dataset (not tracked, read-only) |
+| `outputs/` | Predictions, metrics, models and submission files (not tracked, regenerable) |
+
+**Pipeline code in `src/`:** `data.py` (loading, held-out split, submission files), `utils.py` (seeds, Recall@10), `bm25_baseline.py`, `dense.py` (E5 retrieval and fine-tuning), `rerank.py` (cross-encoders), `ltr.py` (LambdaMART features and training), `stage2.py` (out-of-fold scores, stage 3 training and interpolation), `release.py` (packs and unpacks the trained models), `integrity_check.py` (finds model files broken by a power loss).
+
+**Analyses for the report** (each `python -m src.<name>`; they read saved predictions or caches and print aggregates only; none is part of `run.sh`):
+
+| Script | Report |
+| --- | --- |
+| `paired_tests` | Paired bootstrap intervals and McNemar tests in the results and ablation tables |
+| `structure_check` | Share of training-answer products in the top ten (results table, "Share") |
+| `ltr_feature_ablation` | Stage-2 feature groups removed one at a time |
+| `rank_buckets`, `query_difficulty` | Where the errors are: rank of the correct product, Recall@10 by review length |
+| `case_study_sheet` | Ranks after each stage for the case studies |
+| `gar` | Graph-based adaptive re-ranking for stage 3 (tested, not used) |
+| `construction_analysis`, `construction_postprocess`, `neighbour_similarity`, `gnn_category` | Section 5: the dataset's construction (excluding training answers: held-out 0.815 but Kaggle 0.404, not used), and the category hint |
+
+**External LLMs:** none. No step calls an LLM API, so there are no prompt or output files to submit.
