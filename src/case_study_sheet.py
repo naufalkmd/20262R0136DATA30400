@@ -25,6 +25,13 @@ STAGE2 = FINAL + "-stage1"  # the stage 2 ranker under stage 3 (trained on the o
 # (query, run whose first choice is compared with the correct product, what the case shows)
 CASES = [("TR10900", STAGE2, "success: an identifying detail in a later review"),
          ("TR10358", FINAL, "failure: a near-identical variant")]
+RET = "dense-e5basev1-ft-r2-p3"
+# rank of the correct product after each step, for the report's case-study table (TR07922: BCE vs LCE stage 3)
+TRACE = {"retriever": RET, "minilm_l6_alone": "rerank-minilm-pointwise-" + RET,
+         "minilm_l12_alone": "rerank-minilm12-pointwise-q260-" + RET, "stage2": STAGE2,
+         "long_context_alone": FINAL + "-alone", "final": FINAL,
+         "bce_final": "s3-modernbert-msmarco-top30"}
+TRACE_QUERIES = ["TR10900", "TR10358", "TR07922"]
 STOP = set("a an the and or of for with to in on by at from as is are be this that it its x".split())
 
 
@@ -68,6 +75,14 @@ def main() -> None:
         lines += [f"{n}. {r.get('text', '')}" for n, r in enumerate(q["reviews"], 1)] + [""]
         lines += product_block("Correct product", g)
         lines += product_block(f"First choice of {'stage 2' if run == STAGE2 else 'the final pipeline'}", t)
+    trace_runs = {k: load_predictions(PRED / f"{r}_val.json") for k, r in TRACE.items()}
+    for qid in TRACE_QUERIES:
+        ranks = {}
+        for k, d in trace_runs.items():
+            p, g = d["preds"][qid], d["gold"][qid]
+            ranks[k] = p.index(g) + 1 if g in p else None
+        metrics.setdefault(qid, {})["rank_trace"] = ranks
+        print(f"{qid} rank trace: {ranks}")
     OUT.parent.mkdir(parents=True, exist_ok=True)
     OUT.write_text("\n".join(lines), encoding="utf-8")
     save_metrics("case-studies", metrics, {"final": FINAL, "stage2": STAGE2,
