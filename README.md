@@ -35,7 +35,7 @@ From the repository root, with the data in `data/raw/` and the environment activ
 
 `run.sh` unpacks the fine-tuned E5 retriever, both fine-tuned cross-encoders, the long-context cross-encoder and the out-of-fold scores from `04_crossfit` into `outputs/` (checking every file's checksum), then runs only `05_final` and `06_long_context`: candidate retrieval, cross-encoder scoring, training the LightGBM combiner, long-context re-scoring of the top 30 and ranking. It ends by comparing the new submission with the one packed in the zip, which is the file uploaded to Kaggle. The zip was made after a full run with `python -m src.release pack`.
 
-### Full: retrain every model (about 17 hours on one RTX 5070)
+### Full: retrain every model (about 20 hours; stage 3 training needs a 24 GB GPU, see below)
 
 ```bash
 bash run.sh
@@ -52,7 +52,7 @@ bash run.sh
 | `05_final`        | LightGBM LambdaRank over all signals (stage 2); with `STAGE1=1` it also saves its scores for stage 3                                                                                                         |
 | `06_long_context` | ModernBERT cross-encoder (1,536 tokens, trained with localized contrastive estimation) re-scores stage 2's top 30 → final submission                                                                                                                         |
 
-`04_crossfit` dominates the run time (about 105 minutes per fold on one RTX 5070; a finished fold is skipped on a rerun), followed by `06_long_context` (about 4.75 hours). `run.sh` retrains every model, so a full run takes about 17 hours.
+Notebooks `01` to `05` take about 12 hours on one RTX 5070 (12 GB), most of it in `04_crossfit` (about 105 minutes per fold; a finished fold is skipped on a rerun). `06_long_context` trains the stage-3 model with localized contrastive estimation, which holds a query's eight 1,536-token pairs in memory at once: it was trained on an NVIDIA L4 (24 GB) in about 7.6 hours (278 min training, 178 min scoring). On a 12 GB GPU, run `S2_CACHED=1 bash run.sh` instead: gradient caching computes the same loss four pairs at a time, at the cost of one extra forward pass (checked on the CPU to give the same loss value; not run end to end).
 
 **Pretrained models** (each checked against its public training-data documentation, as the course requires): `intfloat/e5-base` (E5 paper, arXiv:2212.03533, Table 9), `cross-encoder/ms-marco-MiniLM-L6-v2` and `-L12-v2` (MS MARCO), `tomaarsen/reranker-msmarco-ModernBERT-base-lambdaloss` (ModernBERT-base trained on MS MARCO).
 
